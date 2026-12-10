@@ -29,10 +29,11 @@ public final class ItemPrototypes {
      * its {@code minecraft:use_effects} ({@code useCanSprint}, {@code useSpeed}: {@code UseEffects.canSprint} and
      * {@code speedMultiplier}), and what a use does on the client beyond slowing ({@code useKind}), and the block it places
      * ({@code places}: a {@code BlockItem} of no subclass, not consumable and without {@code minecraft:use_cooldown}, so
-     * {@code BlockItem.useOn} places that block or nothing; null for every other item).
+     * {@code BlockItem.useOn} places that block or nothing; null for every other item), and whether a use on a block does
+     * nothing with it ({@code plainUseOn}: no class of it below Item declares {@code useOn}, whose default returns PASS).
      */
     public record Prototype(String key, Stack.AttackRange attackRange, String useRemainder, String swapSlot, boolean piercing, boolean stable,
-            boolean useCanSprint, float useSpeed, UseKind useKind, Tool tool, String places) {}
+            boolean useCanSprint, float useSpeed, UseKind useKind, Tool tool, String places, boolean plainUseOn) {}
 
     /**
      * {@code net.minecraft.world.item.component.Tool} (null on a prototype without one): the rules in order and the
@@ -94,7 +95,7 @@ public final class ItemPrototypes {
                                 case "release-moves" -> UseKind.RELEASE_MOVES;
                                 case "changes-blocks" -> UseKind.CHANGES_BLOCKS;
                                 default -> UseKind.PLAIN;
-                            }, tool(cells[8]), cells[9].equals("-") ? null : cells[9]));
+                            }, tool(cells[8]), cells[9].equals("-") ? null : cells[9], cells.length > 10 && cells[10].equals("plain-use-on")));
                 }
             }
             vanilla = table = new ItemPrototypes(Map.copyOf(items));
@@ -130,7 +131,8 @@ public final class ItemPrototypes {
     /**
      * The shipped table: {@code key attackRange(min:max:minCreative:maxCreative:margin:mobFactor | -) useRemainder(item | -)
      * swapSlot(slot | -) piercing(piercing | -) stable(stable | -) useEffects(sprint|slow:speedMultiplier)
-     * useKind(self-ending | release-moves | changes-blocks | -) tool(defaultSpeed|rule|rule... | -) places(block | -)}, a rule being
+     * useKind(self-ending | release-moves | changes-blocks | -) tool(defaultSpeed|rule|rule... | -) places(block | -)
+     * useOn(plain-use-on | -)}, a rule being
      * {@code blocks=speed=correctForDrops} with {@code blocks} a tag ({@code #key}) or comma-separated block keys and
      * {@code -} for no speed or no drop rule.
      */

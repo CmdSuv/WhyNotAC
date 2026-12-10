@@ -1635,6 +1635,68 @@ class MovementCheckTest {
         assertEquals(List.of(), evidence);
     }
 
+    /**
+     * The sword, then the shield behind it, used with the crosshair on a block (Minecraft.startUseItem): for each hand the
+     * use on the block passes (neither item declares useOn, the block takes no part), then the item's own use, which the
+     * sword passes too and the shield takes: it is raised.
+     */
+    private List<MovementTracker.Tick> raiseTheShieldAt(int x, int y, int z, String mainHand) throws Colliders.Unknown {
+        hold(mainHand, "minecraft:shield");
+        ticks(3, NONE, -90.0F, 0.0F);
+        int before = ticks.size();
+        for (Hand hand : List.of(Hand.MAIN_HAND, Hand.OFF_HAND)) {
+            keybinds.add(new ServerboundPacket.UseItemOn(hand, new BlockPosition(x, y, z), BlockFace.WEST,
+                    new Vec3d(x, y + 0.5, z + 0.5), false, false, ++blockSequence));
+            keybinds.add(new ServerboundPacket.UseItem(hand, ++blockSequence, -90.0F, 0.0F));
+        }
+        use = OnFoot.ItemUse.DEFAULT;
+        tick(NONE, -90.0F, 0.0F, Vec3d.ZERO);
+        out(new ClientboundPacket.BlockChangedAck(blockSequence));
+        livingFlags(3);
+        ticks(10, NONE, -90.0F, 0.0F);
+        keybinds.add(RELEASE);
+        use = null;
+        tick(NONE, -90.0F, 0.0F, Vec3d.ZERO);
+        livingFlags(0);
+        ticks(5, NONE, -90.0F, 0.0F);
+        return ticks.subList(before, ticks.size());
+    }
+
+    @Test
+    void raisingTheShieldWithTheCrosshairOnABlockKeepsTheClaim() throws Exception {
+        place(2, 64, 0, STONE);
+        List<MovementTracker.Tick> segment = raiseTheShieldAt(2, 64, 0, "minecraft:diamond_sword");
+        assertTrue(segment.stream().allMatch(t -> t.outcome() == MovementTracker.Outcome.EXPLAINED), String.valueOf(segment));
+        assertEquals(List.of(), evidence);
+    }
+
+    @Test
+    void aBucketsUseAfterItsPassOnABlockEndsTheClaim() throws Exception {
+        // BucketItem declares no useOn: the use on the block passes, then BucketItem.use places water where its own ray
+        // hits, which only physics could locate
+        hold("minecraft:water_bucket", null);
+        place(2, 64, 0, STONE);
+        ticks(3, NONE, -90.0F, 0.0F);
+        int before = ticks.size();
+        keybinds.add(new ServerboundPacket.UseItemOn(Hand.MAIN_HAND, new BlockPosition(2, 64, 0), BlockFace.WEST, new Vec3d(2, 64.5, 0.5),
+                false, false, ++blockSequence));
+        keybinds.add(new ServerboundPacket.UseItem(Hand.MAIN_HAND, ++blockSequence, -90.0F, 0.0F));
+        tick(NONE, -90.0F, 0.0F, Vec3d.ZERO);
+        ticks(3, NONE, -90.0F, 0.0F);
+        List<MovementTracker.Tick> segment = ticks.subList(before, ticks.size());
+        assertTrue(segment.get(0).outcome() == MovementTracker.Outcome.NO_CLAIM, String.valueOf(segment));
+        assertEquals(0, count(MovementTracker.Outcome.UNEXPLAINED), String.valueOf(ticks));
+    }
+
+    @Test
+    void anItemThatActsOnTheBlockStillEndsTheClaimBeforeTheShield() throws Exception {
+        place(2, 64, 0, STATES.firstStateOf("minecraft:dirt"));
+        List<MovementTracker.Tick> segment = raiseTheShieldAt(2, 64, 0, "minecraft:wooden_hoe"); // HoeItem.useOn tills dirt
+        assertTrue(segment.get(0).outcome() == MovementTracker.Outcome.NO_CLAIM && segment.get(0).reason().startsWith("item use on a block: "),
+                String.valueOf(segment));
+        assertEquals(0, count(MovementTracker.Outcome.UNEXPLAINED), String.valueOf(ticks));
+    }
+
     @Test
     void anEmptyHandUseOnABlockThatMayActEndsTheClaimAsBefore() throws Exception {
         place(2, 64, 0, STATES.stateOf("minecraft:stone_button", "face=floor,facing=north,powered=false"));
@@ -2703,9 +2765,9 @@ class MovementCheckTest {
 
     @Test
     void aPlayerStandingStillIsTrackedAgainAfterAnUnmodelledTick() throws Exception {
-        holdItem("minecraft:stick", 1);
+        holdItem("minecraft:wooden_axe", 1);
         ticks(10, FORWARD, 30.0F);
-        // a block used far away with an item that places no block: not modelled, no claim
+        // a block used far away with an axe (AxeItem.useOn, which strips, scrapes and unwaxes): not modelled, no claim
         in(new ServerboundPacket.UseItemOn(dev.whynotac.protocol.packet.Hand.MAIN_HAND, new dev.whynotac.protocol.packet.BlockPosition(-40, 63, -40),
                 dev.whynotac.protocol.packet.BlockFace.UP, new Vec3d(-39.5, 64.0, -39.5), false, false, 1));
         tick(FORWARD, 30.0F, 0.0F, Vec3d.ZERO);
@@ -3209,10 +3271,13 @@ class MovementCheckTest {
         out(new ClientboundPacket.GameEvent(1, 0.0F)); // START_RAINING
         out(new ClientboundPacket.GameEvent(7, 1.0F)); // RAIN_LEVEL_CHANGE
         sync();
+        place(2, 63, 0, STATES.firstStateOf("minecraft:note_block"));
         ticks(5, NONE, 30.0F);
-        in(new ServerboundPacket.UseItemOn(Hand.MAIN_HAND, new dev.whynotac.protocol.packet.BlockPosition(-40, 63, -40),
-                dev.whynotac.protocol.packet.BlockFace.UP, new Vec3d(-39.5, 64.0, -39.5), false, false, 1)); // not modelled: no claim
+        in(new ServerboundPacket.UseItemOn(Hand.MAIN_HAND, new dev.whynotac.protocol.packet.BlockPosition(2, 63, 0),
+                dev.whynotac.protocol.packet.BlockFace.UP, new Vec3d(2.5, 64.0, 0.5), false, false, 1)); // a note block's use: not modelled, no claim
         tick(NONE, 30.0F, 0.0F, Vec3d.ZERO);
+        out(new ClientboundPacket.BlockChangedAck(1));
+        sync();
         keybinds.add(useItem(Hand.MAIN_HAND)); // the trident used where no claim follows the player
         use = OnFoot.ItemUse.DEFAULT;
         tick(NONE, 30.0F, 0.0F, Vec3d.ZERO);

@@ -842,15 +842,22 @@ public final class MovementTracker {
         final List<Object> itemActions = new ArrayList<>();
         /** Block-action sequences of {@link ServerboundPacket.UseItem} packets resolved in this tick. */
         final Set<Integer> resolvedItemUseSeqs = new java.util.HashSet<>(2);
+        /** Block-action sequences of this tick's {@link ServerboundPacket.UseItem} packets whose items change no block. */
+        final Set<Integer> unchangingItemUseSeqs = new java.util.HashSet<>(2);
         /**
          * The client changed what its hands hold in this tick, or may have: a selected slot sent (the selection changed
-         * since the last one), a click in a menu, a creative edit, a drop, an interaction.
+         * since the last one), a click in a menu, a creative edit, a drop, an interaction, a use on a block.
          */
         boolean handsTouched;
+        /** {@link #handsTouched} by something other than a use on a block. */
+        boolean handsTouchedOtherwise;
         /** The uses on a block, in order ({@link #resolveBlockUses}); how many of them, from the first, were resolved. */
         final List<ServerboundPacket.UseItemOn> blockUses = new ArrayList<>(1);
         int resolvedBlockUses;
-        /** Something that changes the hands came after a use on a block in this tick: the inventory's states are after it. */
+        /**
+         * Something that changes the hands, other than a plain item use, came after a use on a block in this tick: the
+         * inventory's states are after it.
+         */
         boolean handsAfterBlockUse;
     }
 
@@ -871,7 +878,10 @@ public final class MovementTracker {
         TickInput t = new TickInput();
         boolean replyDue = false;
         for (TimelineEvent.Inbound in : inbound) {
-            if (!t.blockUses.isEmpty() && changesHands(in.packet())) {
+            if (!t.blockUses.isEmpty() && changesHands(in.packet()) && !(in.packet() instanceof ServerboundPacket.UseItem)) {
+                // A plain use after it leaves what the inventory knows of the hands no more precise than it was at the use
+                // on a block (ClientInventory.afterUse: the stack kept, or it may be gone and its uses on a block no longer
+                // counted, or the empty slots or the slot not known), so the inventory's states still tell that use.
                 t.handsAfterBlockUse = true;
             }
             switch (in.packet()) {
@@ -920,7 +930,7 @@ public final class MovementTracker {
                         t.attacks++;
                     } else {
                         t.interactions++;
-                        t.handsTouched = true; // an interaction may use up or fill the stack in its hand
+                        t.handsTouched = t.handsTouchedOtherwise = true; // an interaction may use up or fill the stack in its hand
                     }
                 }
                 case ServerboundPacket.PlayerLoaded ignored -> t.loaded = true;
@@ -932,7 +942,7 @@ public final class MovementTracker {
                 case ServerboundPacket.PlayerAction action -> {
                     switch (action.action()) {
                         case RELEASE_USE_ITEM -> t.itemActions.add(RELEASE);
-                        case DROP_ITEM, DROP_ALL_ITEMS -> t.handsTouched = true;
+                        case DROP_ITEM, DROP_ALL_ITEMS -> t.handsTouched = t.handsTouchedOtherwise = true;
                         case UNKNOWN -> t.unmodelled = "player action " + action.action();
                         case STAB -> t.stabs++; // Player.onAttack only resets the attack strength: nothing on the movement
                         // digging (the world replica follows the client's predictions), drops and swaps (the inventory
@@ -940,9 +950,9 @@ public final class MovementTracker {
                         default -> { }
                     }
                 }
-                case ServerboundPacket.SetCarriedItem ignored -> t.handsTouched = true;
-                case ServerboundPacket.ContainerClick ignored -> t.handsTouched = true;
-                case ServerboundPacket.SetCreativeModeSlot ignored -> t.handsTouched = true;
+                case ServerboundPacket.SetCarriedItem ignored -> t.handsTouched = t.handsTouchedOtherwise = true;
+                case ServerboundPacket.ContainerClick ignored -> t.handsTouched = t.handsTouchedOtherwise = true;
+                case ServerboundPacket.SetCreativeModeSlot ignored -> t.handsTouched = t.handsTouchedOtherwise = true;
                 case ServerboundPacket.PlayerAbilities ignored -> t.abilities++;
                 case ServerboundPacket.MoveVehicle move -> {
                     t.unmodelled = "vehicle";
@@ -2388,7 +2398,8 @@ public final class MovementTracker {
      * state or in none ({@code Level.isUnobstructed}: entities with {@code blocksBuilding}, the player too). In the way,
      * nothing is placed and the use fails; else the block is placed. A use whose hand is empty in every inventory state,
      * on a block that is not {@link BlockStates#INTERACTIVE} in any state the client may hold there, or only opens a menu
-     * on the server ({@link ClientWorld#MENU_BLOCKS}), changes no block ({@link ClientWorld#clickedInert}). Returns null when every use is resolved, else why not (the ones before stay
+     * on the server ({@link ClientWorld#MENU_BLOCKS}), changes no block ({@link ClientWorld#clickedInert}); so does a use
+     * there of a known stack whose item does nothing on a block ({@link ItemPrototypes.Prototype#plainUseOn}). Returns null when every use is resolved, else why not (the ones before stay
      * resolved).
      */
     private String resolveBlockUses(TickInput in, List<Hypothesis> starts, ClientWorld world, ClientEntities entities) {
@@ -2471,11 +2482,11 @@ public final class MovementTracker {
             if ((unresolvedUseSlots & 1 << slot) != 0) {
                 return "a use not resolved took from the stack";
             }
-            if (!views.isEmpty() && emptyInEveryView(views, slot)
-                    && (world.clickedInert(use.sequence()) || inert != null && inert.sequence() == use.sequence() - 1 && inert.position().equals(use.position()))) {
-                // Nothing in the hand, nothing the block does with it. The use just before in this tick, on the same block
-                // and inert, tells it as well: the client processes no packet between two uses of one tick
-                // (Minecraft.handleKeybinds), and that one changed nothing there.
+            if (!views.isEmpty() && plainInEveryView(views, slot) && (world.clickedInert(use.sequence()) || sameInertBlock(inert, use, in))) {
+                // Nothing in the hand, or an item whose useOn is Item's (PASS), and nothing the block does with it. The use
+                // before in this tick, on the same block and inert, tells it as well: the client processes no packet between
+                // two uses of one tick (Minecraft.handleKeybinds), and that one changed nothing there, nor did an item use
+                // between them.
                 world.resolveUse(use.sequence(), null, 0);
                 inert = use;
                 in.resolvedBlockUses = i + 1;
@@ -2539,9 +2550,11 @@ public final class MovementTracker {
      * Resolves {@link ServerboundPacket.UseItem} packets in a tracked on-foot tick before block uses and simulation:
      * non-block-changing uses (shields, bows, food...) clear their global {@code ClientWorld} unlocated markers
      * cleanly, and deterministic bucket uses resolve their placed fluid/air block across all candidate hypotheses.
+     * Uses on a block in the same tick leave the inventory's states after them no more precise about a hand than they
+     * were at an item use (ClientInventory.afterUse), so its items are among those the states hold there.
      */
     private void resolveItemUses(TickInput in, List<Hypothesis> starts, ClientWorld world, boolean onFoot) {
-        if (!onFoot || in.handsTouched || inventory == null || in.unmodelled != null || in.moves > 1 || in.teleportReply != null) {
+        if (!onFoot || in.handsTouchedOtherwise || inventory == null || in.unmodelled != null || in.moves > 1 || in.teleportReply != null) {
             return;
         }
         for (Object action : in.itemActions) {
@@ -2563,6 +2576,7 @@ public final class MovementTracker {
             }
             if (!mayChangeBlocks) {
                 world.resolveItemUseNoChange(use.sequence());
+                in.unchangingItemUseSeqs.add(use.sequence());
                 continue;
             }
             if (in.itemActions.size() == 1 && in.blockUses.isEmpty() && tryResolveBucketUse(use, in, starts, world)) {
@@ -2639,11 +2653,37 @@ public final class MovementTracker {
     }
 
     /** Whether the hand's stack ({@code slot}: a hotbar slot, or {@link ClientInventory#HOTBAR} for the off hand) is known empty in every view. */
-    private static boolean emptyInEveryView(List<ClientInventory.View> views, int slot) {
+    /**
+     * Whether {@code inert}, a use resolved as changing nothing, was on the same block as {@code use}, with nothing between
+     * them but this tick's item uses whose items change no block ({@link TickInput#unchangingItemUseSeqs}).
+     */
+    private static boolean sameInertBlock(ServerboundPacket.UseItemOn inert, ServerboundPacket.UseItemOn use, TickInput in) {
+        if (inert == null || inert.sequence() >= use.sequence() || !inert.position().equals(use.position())) {
+            return false;
+        }
+        for (int q = inert.sequence() + 1; q < use.sequence(); q++) {
+            if (!in.unchangingItemUseSeqs.contains(q)) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    /**
+     * In every inventory state the hand slot's stack is known, and is empty or of an item that does nothing on a block
+     * ({@link ItemPrototypes.Prototype#plainUseOn}); one that may be gone ({@code mayBeNone}) is that item or nothing.
+     */
+    private static boolean plainInEveryView(List<ClientInventory.View> views, int slot) {
         for (ClientInventory.View v : views) {
             Stack s = slot == ClientInventory.HOTBAR ? v.offhand() : v.hotbar().get(slot);
-            if (s == null || !s.isEmpty()) {
+            if (s == null) {
                 return false;
+            }
+            if (!s.isEmpty()) {
+                ItemPrototypes.Prototype prototype = PROTOTYPES.get(s.item());
+                if (prototype == null || !prototype.plainUseOn()) {
+                    return false;
+                }
             }
         }
         return true;

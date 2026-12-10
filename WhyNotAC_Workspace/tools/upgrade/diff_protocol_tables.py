@@ -41,7 +41,7 @@ TABLES = {
         "gzip": False,
         "modules": [
             "whynotac-world: ItemPrototypes, ClientInventory",
-            "whynotac-analysis: AttackReachCheck, BreakTimeCheck, UseSlowdownCheck, UseItemStateCheck",
+            "whynotac-analysis: AttackReachCheck, BreakTimeCheck, UseSlowdownCheck, UseItemStateCheck, MovementTracker",
         ],
     },
     "menu-layouts.tsv": {
