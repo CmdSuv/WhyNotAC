@@ -30,6 +30,11 @@ What a session proves (all checked automatically):
 
 The recordings plus `truth.jsonl` are a ground-truth corpus for the physics engine.
 
+`MovementCoverage.java` (informational, written to `coverage.txt`) replays a recording through the replicas and the
+movement tracker and counts the ticks it explained, made no claim on or left untracked, with the reasons for every
+tick it did not explain, commonest first. It runs on any recording:
+`java -cp WhyNotAC.jar tools/realclient/MovementCoverage.java regression/*.wnrec`.
+
 The client is ProGuard-processed: its stack map frames mark `this` as dead where a method no longer uses
 it. So the hook before each `return` takes no argument (it reuses the player from the hook at the start).
 Reading local 0 there fails bytecode verification.

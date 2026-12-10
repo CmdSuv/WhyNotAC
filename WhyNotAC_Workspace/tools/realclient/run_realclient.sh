@@ -754,6 +754,9 @@ java -cp "$WORK_DIR/plugins/WhyNotAC.jar" "$HERE/RealClientCheck.java" "$RECORDI
 java -cp "$WORK_DIR/plugins/WhyNotAC.jar" "$HERE/ReachAudit.java" "$RECORDING" > "$WORK_DIR/reach-audit.jsonl"
 # Every block finish, as the break-time check judged it (within, early, not known), with its ticks off the ground.
 java -cp "$WORK_DIR/plugins/WhyNotAC.jar" "$HERE/BreakAudit.java" "$RECORDING" > "$WORK_DIR/break-audit.jsonl"
+# The movement tracker's coverage of this session and why it lost the ticks it did not explain (informational, no gate).
+java -cp "$WORK_DIR/plugins/WhyNotAC.jar" "$HERE/MovementCoverage.java" "$RECORDING" 2>&1 | grep -v '^Picked up' \
+  > "$WORK_DIR/coverage.txt" || true
 cat "$WORK_DIR/check.json"
 echo "--- verification"
 STATUS=0
