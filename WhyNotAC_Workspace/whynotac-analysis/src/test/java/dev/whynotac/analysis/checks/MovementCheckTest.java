@@ -3053,6 +3053,22 @@ class MovementCheckTest {
     }
 
     /** Standing in a pool two blocks deep on the stone, the player touching its water. */
+    @Test
+    void aFastFallIntoWaterIsFollowedThroughTheRayThatMayResetIt() throws Exception {
+        // Entity.move: falling a block or more a tick, a ray along the movement that meets water resets the fall (not
+        // modelled): the fall distance is not known for that tick, which nothing on the way into the water reads
+        standInWater();
+        teleport(0.5, 100.0, 0.5, 30.0F, 0.0F);
+        int start = ticks.size();
+        ticks(60, NONE, 30.0F);
+        List<MovementTracker.Tick> fall = ticks.subList(start, ticks.size());
+        assertTrue(fall.stream().allMatch(t -> t.outcome() == MovementTracker.Outcome.EXPLAINED), String.valueOf(fall));
+        assertTrue(player.inWater() == null || player.inWater(), String.valueOf(player));
+        assertEquals(List.of(), evidence);
+        tick(NONE, 30.0F, 0.0F, new Vec3d(0.0, 0.3, 0.0)); // and a cheat is caught
+        assertEquals(1, evidence.size(), String.valueOf(ticks.getLast()));
+    }
+
     private void standInWater() throws Colliders.Unknown {
         int water = STATES.firstStateOf("minecraft:water"); // level=0: a source
         for (int x = -6; x <= 6; x++) {

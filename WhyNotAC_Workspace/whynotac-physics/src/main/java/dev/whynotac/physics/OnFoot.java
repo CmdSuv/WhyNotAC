@@ -1112,7 +1112,10 @@ public final class OnFoot {
         double length = collided.lengthSqr();
         if (length > 1.0E-7 || movement.lengthSqr() - length < 1.0E-7) {
             if (fallDistance != 0.0 && length >= 1.0 && Terrain.mayResetTheFall(world, x, y, z, collided)) {
-                throw new Colliders.Unknown("a fall reset by a ray (not modelled)");
+                // Entity.move resets the fall where a ray along the movement meets water or a fall-damage-resetting block
+                // (Level.clip, not modelled): it is reset or not, so not known. Only powder snow's shape and the sneak's edge
+                // test read it (they then end the claim); the ground, water and the resets after set it again.
+                fallDistance = Double.NaN;
             }
             Vec3d from = new Vec3d(x, y, z);
             x += collided.x();

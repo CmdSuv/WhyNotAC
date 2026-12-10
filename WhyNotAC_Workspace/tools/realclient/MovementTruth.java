@@ -1448,7 +1448,9 @@ public class MovementTruth {
         bits(d, "dx", p.deltaMovement().x(), e.deltaMovement().x());
         bits(d, "dy", p.deltaMovement().y(), e.deltaMovement().y());
         bits(d, "dz", p.deltaMovement().z(), e.deltaMovement().z());
-        bits(d, "fallDistance", p.fallDistance(), e.fallDistance());
+        if (!Double.isNaN(p.fallDistance())) { // NaN: not known (a ray along a fast fall may have reset it, OnFoot.entityMove)
+            bits(d, "fallDistance", p.fallDistance(), e.fallDistance());
+        }
         same(d, "onGround", p.onGround(), e.onGround());
         same(d, "horizontalCollision", p.horizontalCollision(), e.horizontalCollision());
         same(d, "minorHorizontalCollision", p.minorHorizontalCollision(), e.minorHorizontalCollision());

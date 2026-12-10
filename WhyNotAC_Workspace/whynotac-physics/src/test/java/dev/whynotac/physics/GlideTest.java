@@ -210,11 +210,18 @@ class GlideTest {
         double dy = after.y() - 50.0;
         assertTrue(dy < -1.0, String.valueOf(dy));
         assertEquals(20.0 - (float) dy, after.fallDistance(), 1.0E-6, "nothing on the way: the fall goes on");
-        put(0, 48, 0, "minecraft:cobweb");
-        assertThrows(Colliders.Unknown.class, () -> OnFoot.tick(falling, PlayerState.Keys.NONE, world, NO_GLIDER));
+        put(0, 48, 0, "minecraft:cobweb"); // the box goes through it: makeStuckInBlock resets the fall, whatever the ray did
+        assertEquals(0.0, OnFoot.tick(falling, PlayerState.Keys.NONE, world, NO_GLIDER).fallDistance());
         blocks.clear();
-        put(0, 49, 0, "minecraft:water");
-        assertThrows(Colliders.Unknown.class, () -> OnFoot.tick(falling, PlayerState.Keys.NONE, world, NO_GLIDER));
+        put(0, 49, 0, "minecraft:water"); // in the water after the move: resetFallDistance, whatever the ray did
+        assertEquals(0.0, OnFoot.tick(falling, PlayerState.Keys.NONE, world, NO_GLIDER).fallDistance());
+        // falling fast enough to come out under it, the water reset nothing but the ray, which is not modelled: reset or
+        // not, the fall is not known
+        PlayerState faster = new PlayerState(0.5, 50.0, 0.5, new Vec3d(0.0, -3.5, 0.0), 0.0F, 0.0F, false, false, false, false, false, 20.0,
+                false, false, false, PlayerState.Pose.STANDING, PlayerState.Keys.NONE, 0, 0, 0, null, false, Vec3d.ZERO, false, false, false);
+        PlayerState through = OnFoot.tick(faster, PlayerState.Keys.NONE, world, NO_GLIDER);
+        assertTrue(through.y() + 1.8 < 49.0, String.valueOf(through));
+        assertTrue(Double.isNaN(through.fallDistance()), String.valueOf(through));
         blocks.clear();
         put(0, 45, 0, "minecraft:cobweb"); // below where the move ends
         assertEquals(after, OnFoot.tick(falling, PlayerState.Keys.NONE, world, NO_GLIDER));
