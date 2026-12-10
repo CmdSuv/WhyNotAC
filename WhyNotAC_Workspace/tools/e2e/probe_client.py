@@ -67,6 +67,7 @@ PLAY_S_ACCEPT_TELEPORT, PLAY_S_CHUNK_BATCH_RECEIVED, PLAY_S_TICK_END, PLAY_S_KEE
 PLAY_S_MOVE_POS_ROT, PLAY_S_MOVE_ROT, PLAY_S_INPUT, PLAY_S_LOADED, PLAY_S_PONG = 0x1E, 0x1F, 0x2A, 0x2B, 0x2C
 PLAY_S_MOVE_POS = 0x1D
 PLAY_C_SET_ENTITY_MOTION = 0x63
+PLAY_C_LEVEL_CHUNK_WITH_LIGHT = 0x2C  # GameProtocols' clientbound order, the bundle delimiter 0x00 (decompiled 1.21.11)
 PLAY_C_CONTAINER_SET_CONTENT, PLAY_C_CONTAINER_SET_SLOT = 0x12, 0x14
 PLAY_S_CONTAINER_CLICK, PLAY_S_SET_CARRIED_ITEM = 0x11, 0x34
 PLAY_C_ADD_ENTITY, PLAY_S_INTERACT, PLAY_S_SWING = 0x01, 0x19, 0x3C
@@ -170,6 +171,7 @@ class Client:
         self.duplicated_ids = []
         self.trace = []  # ["ping", id] and ["motion", x, y, z] in arrival order
         self.loaded = threading.Event()
+        self.chunks = set()  # (x, z) of the chunks the server sent
         self.state_id = 0  # the inventory menu's, as the server last sent it
         self.slots = {}    # inventory menu slot -> (count, item id), from the slot packets
         self.entities = {}  # entity id -> (type id, x, y, z) as added
@@ -276,9 +278,10 @@ class Client:
                 self.position = (x, y, z, yaw, pitch)
                 # As vanilla's handleMovePlayer: the accept, then PosRot with onGround=false, horizontalCollision=false.
                 self.send(PLAY_S_MOVE_POS_ROT, struct.pack(">dddffB", x, y, z, yaw, pitch, 0))
-                if not self.loaded.is_set():
-                    self.send(PLAY_S_LOADED)
-                    self.loaded.set()
+                self._maybe_loaded()
+            elif packet_id == PLAY_C_LEVEL_CHUNK_WITH_LIGHT:
+                self.chunks.add(r.unpack("ii"))
+                self._maybe_loaded()
             elif packet_id == PLAY_C_KEEP_ALIVE:
                 self.send(PLAY_S_KEEP_ALIVE, struct.pack(">q", r.unpack("q")))
             elif packet_id == PLAY_C_SET_ENTITY_MOTION:
@@ -341,6 +344,16 @@ class Client:
             elif packet_id == PLAY_C_DISCONNECT:
                 self.disconnect_reason = r.rest()[:200].decode("utf-8", "replace")
                 self.alive = False
+
+    def _maybe_loaded(self):
+        # As the vanilla LevelLoadTracker: the player is loaded (ServerboundPlayerLoadedPacket) once the section it stands
+        # in is ready, which needs its chunk; until then it sends no movement. Without it the client would fall through
+        # the empty chunk (ClientLevel.hasChunk is always true: gravity), which no honest probe does.
+        if self.loaded.is_set() or self.position is None:
+            return
+        if (math.floor(self.position[0]) >> 4, math.floor(self.position[2]) >> 4) in self.chunks:
+            self.send(PLAY_S_LOADED)
+            self.loaded.set()
 
     def reader_loop(self):
         try:
