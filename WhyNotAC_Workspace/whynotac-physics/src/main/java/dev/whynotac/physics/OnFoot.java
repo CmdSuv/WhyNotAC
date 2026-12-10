@@ -707,13 +707,11 @@ public final class OnFoot {
         int levitation = conditions.effects().levitation();
         if (levitation > 0) {
             vy += (0.05 * levitation - moved.y()) * 0.2;
-        } else if (world.isLoaded(below.x() >> 4, below.z() >> 4)) {
+        } else {
+            // !isClientSide() || level.hasChunkAt(below): ClientLevel.hasChunk is true for every chunk (1.21.11 bytecode), so
+            // the client falls with gravity in a chunk it does not hold too, never at the -0.1 (or 0 below minY) of the server.
             // getEffectiveGravity reads the motion the move left (getDeltaMovement), not the climb's 0.2
             vy -= delta.y() <= 0.0 && conditions.effects().slowFalling() ? Math.min(GRAVITY, 0.01) : GRAVITY;
-        } else if (y > minY()) {
-            vy = -0.1;
-        } else {
-            vy = 0.0;
         }
         delta = new Vec3d(moved.x() * drag, vy * 0.98F, moved.z() * drag);
     }
@@ -759,10 +757,6 @@ public final class OnFoot {
             d = d.add((look.x() / lookHorizontal * speed - d.x()) * 0.1, 0.0, (look.z() / lookHorizontal * speed - d.z()) * 0.1);
         }
         return d.multiply(0.99F, 0.98F, 0.99F);
-    }
-
-    private int minY() throws Colliders.Unknown {
-        throw new Colliders.Unknown("movement in an unloaded chunk");
     }
 
     /**

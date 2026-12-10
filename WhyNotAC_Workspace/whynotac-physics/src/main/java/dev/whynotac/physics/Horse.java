@@ -584,10 +584,8 @@ public final class Horse {
         int levitation = conditions.effects().levitation();
         if (levitation > 0) {
             vy += (0.05 * levitation - after.y()) * 0.2;
-        } else if (world.isLoaded(below.x() >> 4, below.z() >> 4)) {
+        } else { // level.hasChunkAt(below) is true on the client for every chunk (ClientLevel.hasChunk)
             vy -= effectiveGravity(delta.y() <= 0.0); // the motion the move left, not the climb's 0.2
-        } else {
-            throw new Colliders.Unknown("movement in an unloaded chunk");
         }
         delta = new Vec3d(after.x() * drag, vy * 0.98F, after.z() * drag);
     }

@@ -1517,6 +1517,23 @@ class MovementCheckTest {
     }
 
     @Test
+    void aTickBeforeTheClientProcessedARespawnIsNotReadInTheNewLevel() throws Exception {
+        ticks(3, NONE, 0.0F, 0.0F);
+        int before = ticks.size();
+        // Into another dimension, then the old level's chunk forgotten: the client still stands on the old level's ground
+        // for the ticks before it processes them, though the new level holds nothing there (void air, where it would fall).
+        // A transaction sent before them and answered only after those ticks shows they came first.
+        int first = ping();
+        out(new ClientboundPacket.Respawn(new ClientboundPacket.Dimension("minecraft:the_nether", 0, 256, true), 0, 3));
+        out(new ClientboundPacket.ForgetLevelChunk((int) Math.floor(player.x()) >> 4, (int) Math.floor(player.z()) >> 4));
+        ticks(2, NONE, 0.0F, 0.0F);
+        acknowledge(first);
+        List<MovementTracker.Tick> segment = ticks.subList(before, ticks.size());
+        assertTrue(segment.stream().noneMatch(t -> t.outcome() == MovementTracker.Outcome.UNEXPLAINED), String.valueOf(segment));
+        assertEquals(List.of(), evidence);
+    }
+
+    @Test
     void aTowerOfBlocksPlacedWhileJumpingIsJudged() throws Exception {
         holdStone(64);
         ticks(3, NONE, 0.0F, 90.0F);
@@ -4183,7 +4200,7 @@ class MovementCheckTest {
         sync();
         ticks(3, NONE, 0.0F, 0.0F);
 
-        // Lose tracking and teleport onto slime block: Stage 2 rejects because loaded vs unloaded vy bounce differently.
+        // Lose tracking and teleport onto slime block: Stage 2 rejects because the block bounces the settled fall back up.
         out(new ClientboundPacket.SetCamera(999));
         sync();
         tick(NONE, 0.0F, 0.0F, Vec3d.ZERO);
@@ -4219,10 +4236,11 @@ class MovementCheckTest {
         out(new ClientboundPacket.ForgetLevelChunk(2, 0));
         sync();
 
-        // Server teleports player to (36.5, 64.0, 4.5); on Tick 1 the client runs in VOID_AIR and sets vy = -0.1 * 0.98F.
+        // Server teleports player to (36.5, 64.0, 4.5); on Tick 1 the client moves through its empty chunk's VOID_AIR and falls
+        // with gravity: ClientLevel.hasChunk is true for every chunk, so travelInAir never takes the server's -0.1.
         teleport(36.5, 64.0, 4.5, 0.0F, 0.0F);
         int tpStart = ticks.size();
-        player = new PlayerState(36.5, 64.0, 4.5, new Vec3d(0.0, -0.1 * 0.98F, 0.0), 0.0F, 0.0F, false, false, false, false, false,
+        player = new PlayerState(36.5, 64.0, 4.5, new Vec3d(0.0, (0.0 - 0.08) * 0.98F, 0.0), 0.0F, 0.0F, false, false, false, false, false,
                 player.fallDistance(), false, player.sprintModifier(), false, PlayerState.Pose.STANDING, NONE, 0,
                 Math.max(player.sprintTriggerTime() - 1, 0), 0, null, false, Vec3d.ZERO, false, false, false, false, false, 0);
         in(new ServerboundPacket.MovePlayer(36.5, 64.0, 4.5, 0.0F, 0.0F, true, true, false, false));
@@ -4233,7 +4251,7 @@ class MovementCheckTest {
         // Before Tick 2, the server sends LevelChunk(2, 0) so solid stone ground is now present at y = 63!
         out(new ClientboundPacket.LevelChunk(2, 0, chunk(OVERWORLD.sections())));
         sync();
-        tick(NONE, 0.0F, 0.0F, Vec3d.ZERO); // Tick 2 lands on ground from vy = -0.1 * 0.98F!
+        tick(NONE, 0.0F, 0.0F, Vec3d.ZERO); // Tick 2 lands on ground from vy = -0.08 * 0.98F
         assertEquals("anchored: teleported", ticks.getLast().reason(), String.valueOf(ticks.subList(tpStart, ticks.size())));
 
         // Walking immediately after re-anchoring is EXPLAINED with zero evidence.

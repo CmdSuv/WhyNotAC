@@ -3126,11 +3126,6 @@ public final class MovementTracker {
             return null;
         }
         View view = new View(world, entities, selfId);
-        int cx = (int) Math.floor(tx) >> 4;
-        int cz = (int) Math.floor(tz) >> 4;
-        if (!view.isLoaded(cx, cz) && (world.dimension() == null || !(ty > world.minY()))) {
-            return null; // in an unloaded chunk at or below minY, travelInAir sets vy = 0 instead of -0.1
-        }
         try {
             view.check(box.minX(), box.minY(), box.minZ(), box.maxX(), box.maxY(), box.maxZ(), true);
             if (!OnFoot.cleanTeleportSpace(tx, ty, tz, view, base.border().collision(), leatherBoots)) {
@@ -3145,8 +3140,9 @@ public final class MovementTracker {
 
     /**
      * Stage 2 of the two-tick ground-settled teleport anchor (P4): runs on the immediate next tick after Stage 1,
-     * verifies stationary landing on solid ground identically from both {@code settledY} (loaded pre-TP support chunk)
-     * and {@code -0.1 * 0.98F} (unloaded pre-TP support chunk), resets {@code fallDistance = 0.0} and
+     * verifies stationary landing on solid ground from {@code settledY} (the first tick's move from rest, then gravity, which
+     * the client applies in a chunk it does not hold too: {@code ClientLevel.hasChunk} is true for every chunk), resets
+     * {@code fallDistance = 0.0} and
      * {@code noJumpDelay = 0}, matches {@link #observe} bit-for-bit, and branches {@code sprintModifier},
      * {@code sprintTriggerTime} and held-item {@code using}.
      */
@@ -3194,16 +3190,14 @@ public final class MovementTracker {
         PlayerState preNormal = new PlayerState(tx, ty, tz, new Vec3d(0.0, settled, 0.0), yRot, xRot, false, false, false, false, false, Double.NaN,
                 false, present, st1.previousShift(), PlayerState.Pose.STANDING, PlayerState.Keys.NONE, 0, 0, 0, null, false, Vec3d.ZERO, false, false,
                 false, false, false, 0);
-        PlayerState preUnloaded = withDelta(preNormal, new Vec3d(0.0, -0.1 * 0.98F, 0.0));
         PlayerState landed;
         try {
             view.check(box.minX(), box.minY(), box.minZ(), box.maxX(), box.maxY(), box.maxZ(), true);
             OnFoot.Conditions conditions = new OnFoot.Conditions(base.foodAllowsSprint(), OnFoot.DEFAULT_SPRINT_WINDOW, false, base.speed(),
                     base.effects(), null, false, PlatformCos.X86_64, base.border().collision(), leatherBoots).withSpinAttack(base.spinAttack());
             landed = OnFoot.tick(preNormal, PlayerState.Keys.NONE, view, conditions);
-            PlayerState landedFromUnloaded = OnFoot.tick(preUnloaded, PlayerState.Keys.NONE, view, conditions);
             PlayerState again = OnFoot.tick(landed, PlayerState.Keys.NONE, view, conditions);
-            if (!landed.equals(landedFromUnloaded) || !landed.equals(again)
+            if (!landed.equals(again)
                     || landed.x() != tx || landed.y() != ty || landed.z() != tz
                     || !landed.onGround() || landed.horizontalCollision() || landed.fallDistance() != 0.0
                     || landed.deltaMovement().x() != 0.0 || landed.deltaMovement().z() != 0.0 || landed.deltaMovement().y() != settled

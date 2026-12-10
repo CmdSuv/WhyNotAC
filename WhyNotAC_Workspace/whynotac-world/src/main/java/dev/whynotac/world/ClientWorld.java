@@ -78,6 +78,13 @@ public final class ClientWorld {
     /** For each unsettled block, the state before each of its pending changes, oldest first (INVALID: not known). */
     private final Map<Long, ArrayDeque<Integer>> previousStates = new HashMap<>();
     private final LongCounterMap unsettledChunks = new LongCounterMap();
+    /**
+     * The login or respawn that gave the client a new level while it held one ({@code handleLogin}, or
+     * {@code handleRespawn} into another dimension: a new {@code ClientLevel}), until the client answers a transaction
+     * sent after it; {@code Long.MIN_VALUE}: none. Until then the client may still be in the old level, whose blocks are
+     * gone from here, so no block is settled.
+     */
+    private long newLevelSequence = Long.MIN_VALUE;
     private final List<View> pendingViews = new ArrayList<>();
     /** Client predictions by position: the highest block-action sequence that touched it. */
     private final Map<Long, Integer> predictions = new HashMap<>();
@@ -278,14 +285,22 @@ public final class ClientWorld {
                 }
             }
             case ClientboundPacket.Login login -> {
+                boolean held = storage != null;
                 newLevel(login.dimension(), login.chunkRadius());
                 dropChanges(sequence);
+                if (held) {
+                    newLevelSequence = sequence;
+                }
             }
             case ClientboundPacket.Respawn respawn -> {
                 // The client keeps its world unless the dimension key changes (ClientPacketListener.handleRespawn).
                 if (respawn.dimension() == null || dimension == null || !respawn.dimension().key().equals(dimension.key())) {
+                    boolean held = storage != null;
                     newLevel(respawn.dimension(), serverChunkRadius);
                     dropChanges(sequence);
+                    if (held) {
+                        newLevelSequence = sequence;
+                    }
                 }
             }
             case ClientboundPacket.ChunkCacheCenter center -> {
@@ -391,6 +406,9 @@ public final class ClientWorld {
             return;
         }
         // The client processed everything sent before that ping.
+        if (newLevelSequence < pingSeq) {
+            newLevelSequence = Long.MIN_VALUE;
+        }
         while (!pending.isEmpty() && pending.peekFirst().sequence < pingSeq) {
             Pending p = pending.pollFirst();
             LongCounterMap counts = p.kind == Pending.BLOCK ? unsettledBlocks : unsettledChunks;
@@ -781,12 +799,12 @@ public final class ClientWorld {
 
     /**
      * True if the client certainly holds {@link #blockState} at this position <em>now</em>: no change to it,
-     * its chunk or the view is waiting for the client, it is not one of the client's own unconfirmed
+     * its chunk, the view or the level is waiting for the client, it is not one of the client's own unconfirmed
      * predictions, and the data is not stale. Item uses WhyNotAC cannot locate are reported separately by
      * {@link #hasUnlocatedPrediction}.
      */
     public boolean settled(int x, int y, int z) {
-        if (storage == null || blockState(x, y, z) == UNKNOWN) {
+        if (storage == null || newLevelSequence != Long.MIN_VALUE || blockState(x, y, z) == UNKNOWN) {
             return false;
         }
         if (unsettledChunks.isEmpty() && pendingViews.isEmpty() && unsettledBlocks.isEmpty() && predictions.isEmpty()) {
@@ -816,7 +834,7 @@ public final class ClientWorld {
      */
     public int settledBlockState(int x, int y, int z) {
         int state = blockState(x, y, z);
-        if (state == UNKNOWN) {
+        if (state == UNKNOWN || newLevelSequence != Long.MIN_VALUE) {
             return UNKNOWN;
         }
         if (unsettledChunks.isEmpty() && pendingViews.isEmpty() && unsettledBlocks.isEmpty() && predictions.isEmpty()) {
@@ -859,8 +877,8 @@ public final class ClientWorld {
      */
     public int[] possibleStatesBefore(int x, int y, int z, int sequence) {
         int now = blockState(x, y, z);
-        if (now == UNKNOWN) {
-            return null;
+        if (now == UNKNOWN || newLevelSequence != Long.MIN_VALUE) {
+            return null; // in a new level, the client may still hold the old one's
         }
         long key = blockKey(x, y, z);
         Integer earliest = earliestPredictions.get(key);

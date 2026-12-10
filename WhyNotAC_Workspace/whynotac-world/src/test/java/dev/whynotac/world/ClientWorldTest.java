@@ -489,6 +489,31 @@ class ClientWorldTest {
     }
 
     @Test
+    void aNewLevelIsNotSettledUntilTheClientProcessedIt() {
+        login(10, OVERWORLD);
+        loadStone(0, 0);
+        sync();
+        assertTrue(world.settled(1, 1, 1));
+        out(new ClientboundPacket.Respawn(NETHER));
+        out(new ClientboundPacket.ForgetLevelChunk(0, 0)); // for the old level: nothing in the new one
+        // the client may still stand in the old level's stone
+        assertEquals(VOID_AIR, world.blockState(1, 1, 1));
+        assertFalse(world.settled(1, 1, 1));
+        assertEquals(ClientWorld.UNKNOWN, world.settledBlockState(1, 1, 1));
+        assertNull(world.possibleStates(1, 1, 1));
+        int before = ping();
+        ack(before);
+        assertEquals(VOID_AIR, world.settledBlockState(1, 1, 1), "it processed the respawn: its new level holds no chunk there");
+        assertArrayEquals(new int[] {VOID_AIR}, world.possibleStates(1, 1, 1));
+        out(new ClientboundPacket.Respawn(OVERWORLD));
+        assertEquals(ClientWorld.UNKNOWN, world.settledBlockState(1, 1, 1), "another new level");
+        sync();
+        assertTrue(world.settled(1, 1, 1));
+        out(new ClientboundPacket.Respawn(OVERWORLD)); // the same dimension: the client keeps its level
+        assertTrue(world.settled(1, 1, 1));
+    }
+
+    @Test
     void aSmallerViewRadiusKeepsOnlyTheChunksInTheNewRange() {
         login(10, OVERWORLD); // range 13
         loadStone(0, 0);

@@ -131,8 +131,10 @@ final class Terrain {
      * {@code Entity.updateFluidHeightAndDoFluidPushing(tag, scale)} for the box {@code full} of an entity pushed by
      * fluids: over the cells of the box deflated by 0.001, the fluid's height above the box's bottom and the mean of the
      * flows of the cells it reaches (scaled by that height below 0.4), normalised but for a player, times {@code scale}
-     * (NaN: not known, which only a push needs). A chunk the client may not hold near the box is not known (the client
-     * then skips the fluid altogether).
+     * (NaN: not known, which only a push needs). Its {@code touchingUnloadedChunk} never holds on the client
+     * ({@code ClientLevel.hasChunk} answers true for every chunk, 1.21.11 bytecode), so the client never skips the fluid
+     * for a chunk it does not hold: a cell there is its empty chunk's (no fluid), and one in a chunk it may or may not hold
+     * is not known ({@link #state}).
      */
     static FluidPush fluidPushing(Colliders.World world, Box full, byte kind, double scale, Vec3d delta, boolean player) throws Colliders.Unknown {
         return fluidPushing(world, full, kind, scale, delta, player, true);
@@ -142,14 +144,6 @@ final class Terrain {
     static FluidPush fluidPushing(Colliders.World world, Box full, byte kind, double scale, Vec3d delta, boolean player, boolean pushed)
             throws Colliders.Unknown {
         BlockStates states = world.states();
-        Box near = full.inflate(1.0, 1.0, 1.0); // touchingUnloadedChunk
-        for (int cx = Colliders.floor(near.minX()) >> 4; cx <= VanillaMath.ceil(near.maxX()) >> 4; cx++) {
-            for (int cz = Colliders.floor(near.minZ()) >> 4; cz <= VanillaMath.ceil(near.maxZ()) >> 4; cz++) {
-                if (!world.isLoaded(cx, cz)) {
-                    throw new Colliders.Unknown("water next to a chunk the client may not hold");
-                }
-            }
-        }
         Box box = full.inflate(-0.001, -0.001, -0.001);
         double height = 0.0;
         boolean touching = false;

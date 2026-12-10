@@ -21,7 +21,11 @@ public final class Colliders {
 
         int blockState(int x, int y, int z);
 
-        /** {@code level.hasChunkAt}: the client holds this chunk. */
+        /**
+         * The client certainly holds this chunk ({@code ClientChunkCache}). Not {@code level.hasChunkAt}, which on the
+         * client is true for every chunk ({@code ClientLevel.hasChunk}): the client reads a chunk it does not hold as its
+         * empty chunk, and {@link #blockState} serves that.
+         */
         boolean isLoaded(int chunkX, int chunkZ);
 
         /**
