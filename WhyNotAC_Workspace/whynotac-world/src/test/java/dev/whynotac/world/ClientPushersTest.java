@@ -11,6 +11,7 @@ import dev.whynotac.protocol.packet.ClientboundPacket;
 import dev.whynotac.protocol.packet.ServerboundPacket;
 import dev.whynotac.protocol.session.TimelineEvent;
 import java.util.List;
+import java.util.Set;
 import java.util.UUID;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -178,5 +179,122 @@ class ClientPushersTest {
         assertTrue(entities.mayHaveEntityNear(SELF, BOX[0] - 1.5, BOX[1] - 1.5, BOX[2] - 1.5, BOX[3] + 1.5, BOX[4] + 1.5, BOX[5] + 1.5, 64.0));
         // the client simulates a dropped item itself: where the server last put it, widened by the radius
         assertFalse(entities.mayHaveEntityNear(SELF, BOX[0] + 100.0, BOX[1], BOX[2], BOX[3] + 100.0, BOX[4], BOX[5], 64.0), "far from it");
+    }
+
+    /** The client controls the boat ({@code MoveVehicle} at the end of its tick, where the boat is after it). */
+    private void controlledTick(double x, double y, double z) {
+        entities.onEvent(new TimelineEvent.Inbound(sequence++, sequence, 0, new ServerboundPacket.MoveVehicle(new Vec3d(x, y, z), 90.0F, 0.0F, false)));
+        tick();
+    }
+
+    private boolean colliderAtBox() {
+        return entities.mayHaveColliderNear(SELF, BOX[0], BOX[1], BOX[2], BOX[3], BOX[4], BOX[5], 64.0);
+    }
+
+    /** Entity.canCollideWith and Entity.push skip the player's own vehicle (isPassengerOfSameVehicle): where it is does not matter. */
+    @Test
+    void theBoatThePlayerRidesNeitherPushesNorStopsIt() {
+        out(add(5, "minecraft:oak_boat", 3.5, 64.0, 0.5));
+        sync();
+        tick();
+        out(new ClientboundPacket.SetPassengers(5, new int[] {SELF}));
+        sync();
+        tick();
+        controlledTick(0.5, 64.0, 0.5); // right where the player's box is
+        assertEquals(List.of(), pushers(false));
+        assertFalse(colliderAtBox());
+        assertTrue(entities.mayHaveEntityNear(SELF, BOX[0], BOX[1], BOX[2], BOX[3], BOX[4], BOX[5], 64.0), "still an entity for a spin attack");
+    }
+
+    /** Off the ride, the boat stays where the client's last controlled tick left it, which its MoveVehicle said. */
+    @Test
+    void aReleasedBoatStaysWhereThePlayerLastSentIt() {
+        out(add(5, "minecraft:oak_boat", 3.5, 64.0, 0.5));
+        sync();
+        tick();
+        out(new ClientboundPacket.SetPassengers(5, new int[] {SELF}));
+        sync();
+        tick();
+        controlledTick(2.2, 64.0, 0.5);
+        controlledTick(2.0, 64.0, 0.5); // its box from 1.3125: apart from the player's
+        out(new ClientboundPacket.SetPassengers(5, new int[0]));
+        sync();
+        tick();
+        assertEquals(List.of(), pushers(false));
+        assertFalse(colliderAtBox());
+        assertTrue(entities.mayHaveColliderNear(SELF, BOX[0] - 0.6, BOX[1], BOX[2], BOX[3] + 0.6, BOX[4], BOX[5], 64.0), "where it was sent");
+    }
+
+    @Test
+    void aBoatTheServerMayHaveMovedBeforeTheReleaseIsNotWhereThePlayerSentIt() {
+        out(add(5, "minecraft:oak_boat", 3.5, 64.0, 0.5));
+        sync();
+        tick();
+        out(new ClientboundPacket.SetPassengers(5, new int[] {SELF}));
+        sync();
+        tick();
+        controlledTick(2.0, 64.0, 0.5);
+        out(new ClientboundPacket.TeleportEntity(5, new Vec3d(30.0, 64.0, 0.5), Vec3d.ZERO, 0.0F, 0.0F, Set.of(), false));
+        out(new ClientboundPacket.SetPassengers(5, new int[0]));
+        sync();
+        tick();
+        assertNull(pushers(false));
+        assertTrue(colliderAtBox());
+    }
+
+    @Test
+    void aBoatMountedAndLeftWithNoTickBetweenIsNotKnown() {
+        out(add(5, "minecraft:oak_boat", 3.5, 64.0, 0.5));
+        sync();
+        tick();
+        controlledTick(2.0, 64.0, 0.5); // another vehicle's, say: not this boat's
+        out(new ClientboundPacket.SetPassengers(5, new int[] {SELF}));
+        out(new ClientboundPacket.SetPassengers(5, new int[0]));
+        sync();
+        tick();
+        assertNull(pushers(false));
+    }
+
+    /** A respawn discards the old LocalPlayer, which stops riding (Entity.setRemoved): the boat is a collider again. */
+    @Test
+    void aRespawnInTheSameLevelLeavesTheBoat() {
+        out(add(5, "minecraft:oak_boat", 3.5, 64.0, 0.5));
+        sync();
+        tick();
+        out(new ClientboundPacket.SetPassengers(5, new int[] {SELF}));
+        sync();
+        tick();
+        controlledTick(0.9, 64.0, 0.5); // its box meets the player's
+        out(new ClientboundPacket.Respawn(OVERWORLD, 0, 0));
+        sync();
+        tick();
+        assertNull(pushers(false));
+        assertTrue(colliderAtBox());
+    }
+
+    /** Off the ride where it is not known, the next position sync places it again: interpolated there from within 64 blocks, or snapped. */
+    @Test
+    void aBoatLeftWhereItIsNotKnownIsPlacedAgainByAPositionSync() {
+        for (int x = -6; x <= 6; x++) {
+            for (int z = -6; z <= 6; z++) {
+                out(new ClientboundPacket.LevelChunk(x, z, null)); // every chunk within 64 blocks of it ticks: interpolated, it moves
+            }
+        }
+        out(add(5, "minecraft:oak_boat", 3.5, 64.0, 0.5));
+        sync();
+        tick();
+        out(new ClientboundPacket.SetPassengers(5, new int[] {SELF}));
+        out(new ClientboundPacket.SetPassengers(5, new int[0]));
+        sync();
+        tick();
+        out(new ClientboundPacket.EntityPositionSync(5, new Vec3d(4.5, 64.0, 0.5), Vec3d.ZERO, 0.0F, 0.0F, false));
+        sync();
+        tick();
+        assertTrue(colliderAtBox(), "on its way from where it was left");
+        for (int i = 0; i < 3; i++) {
+            tick();
+        }
+        assertFalse(colliderAtBox());
+        assertEquals(List.of(), pushers(false));
     }
 }

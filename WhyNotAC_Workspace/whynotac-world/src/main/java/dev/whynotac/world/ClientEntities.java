@@ -58,6 +58,10 @@ public final class ClientEntities {
     public static final int MAX_CANDIDATES = 16;
     /** {@code distanceToSqr > 4096}: the client snaps instead of interpolating. */
     private static final double SNAP_DISTANCE_SQR = 4096.0;
+    /** The radius of {@link #SNAP_DISTANCE_SQR}: on each axis, the box that holds every start the client interpolates from. */
+    private static final double SNAP_RADIUS = 64.0;
+    /** The most chunks a candidate's position may be in that {@link #chunkTicking} looks at: a box of {@link #SNAP_RADIUS} (10 a side). */
+    private static final int MAX_TICKING_CHUNKS = 100;
     private static final double HORIZONTAL_LIMIT = 3.0E7;
     private static final int MAX_TRACKED_PINGS = 4096;
     /** Ops kept per entity while the client does not answer pings; beyond it the entity is lost. */
@@ -196,6 +200,12 @@ public final class ClientEntities {
     /** The position the client's own player last sent ({@code MovePlayer}), and that as it stood at the client's last tick end; null: none. */
     private Vec3d selfSent;
     private Vec3d selfSentAtTick;
+    /** The vehicle the client's own player controls as it sent it ({@code MoveVehicle}) in the tick going on; null: none. */
+    private ServerboundPacket.MoveVehicle vehicleSent;
+    /** ... in the last tick that ended; null: none in it. */
+    private ServerboundPacket.MoveVehicle vehicleSentAtTick;
+    /** Client ticks ended ({@link #onTick}): an op applied now was processed before the next one. */
+    private long ticksEnded;
     /**
      * Server order: the packet that put the client's own player on a vehicle (while it rides), and the last one it may
      * still have been riding at when the client processes it. A passenger sends no position.
@@ -386,6 +396,7 @@ public final class ClientEntities {
             case TimelineEvent.Inbound in when in.packet() instanceof ServerboundPacket.ClientTickEnd -> onTick();
             case TimelineEvent.Inbound in when in.packet() instanceof ServerboundPacket.MovePlayer move && move.hasPosition() ->
                     selfSent = new Vec3d(move.x(), move.y(), move.z());
+            case TimelineEvent.Inbound in when in.packet() instanceof ServerboundPacket.MoveVehicle move -> vehicleSent = move;
             case TimelineEvent.Acknowledged ack -> onAcknowledged(ack.transactionId());
             case TimelineEvent.Gap gap -> lostEverything();
             case TimelineEvent.Disconnected ignored -> release();
@@ -429,6 +440,7 @@ public final class ClientEntities {
                 newLevel(seq, login.dimension());
             }
             case ClientboundPacket.Respawn respawn -> {
+                selfRemoved(seq); // the old LocalPlayer, discarded as the new one of its id is added
                 selfCreated = seq; // a new LocalPlayer, added to the level (and its tick list) last
                 selfSent = null;
                 selfSentAtTick = null;
@@ -477,6 +489,8 @@ public final class ClientEntities {
                     if (head != null) {
                         removeHead(seq, head);
                         enqueue(seq, id, Op.REMOVE);
+                    } else if (id == selfId && selfId != NONE) {
+                        selfRemoved(seq);
                     }
                 }
             }
@@ -873,6 +887,7 @@ public final class ClientEntities {
             return; // "Received passengers for unknown entity"
         }
         boolean selfRode = self.vehicle != NONE;
+        boolean selfFirst = firstPassengerIsSelf(vehicle);
         for (int passenger : List.copyOf(vehicle.passengers)) {
             Head p = head(passenger);
             if (p != null) {
@@ -907,7 +922,9 @@ public final class ClientEntities {
             if (p.vehicle != NONE) {
                 Head old = head(p.vehicle);
                 if (old != null) {
-                    old.passengers.remove((Integer) id);
+                    boolean oldFirst = firstPassengerIsSelf(old);
+                    old.passengers.remove((Integer) id); // startRiding: off the old vehicle first
+                    passengersChanged(seq, old, oldFirst);
                 }
             }
             p.vehicle = vehicle.id;
@@ -925,12 +942,52 @@ public final class ClientEntities {
                 enqueue(seq, id, new Op.Vehicle(seq, vehicle.id));
             }
         }
-        if (PIG.equals(vehicle.type) || STRIDER.equals(vehicle.type)) { // after its Control: the mount's state is the one before the player's ticks
+        passengersChanged(seq, vehicle, selfFirst); // after its Control: the mount's state is the one before the player's ticks
+    }
+
+    /**
+     * {@code vehicle}'s passengers changed: its first is read by {@code getControllingPassenger}, the client's own
+     * player no longer moving it ({@link Op.Release}) where it was that first ({@code selfWasFirst}) and is not now,
+     * and by a pig's or a strider's ride ({@link Op.Rider}).
+     */
+    private void passengersChanged(long seq, Head vehicle, boolean selfWasFirst) {
+        if (selfWasFirst && !firstPassengerIsSelf(vehicle)) {
+            enqueue(seq, vehicle.id, new Op.Release(seq));
+        }
+        if (PIG.equals(vehicle.type) || STRIDER.equals(vehicle.type)) {
             Head first = vehicle.passengers.isEmpty() ? null : head(vehicle.passengers.getFirst());
             int rider = first == null ? RIDER_NONE : first == self ? RIDER_SELF
                     : first.type == null || EntityTypes.PLAYER.equals(first.type) ? RIDER_PLAYER : RIDER_OTHER; // a type not known may be a player
             enqueue(seq, vehicle.id, new Op.Rider(seq, rider));
         }
+    }
+
+    /**
+     * The client's own player leaves the level, discarded ({@code ClientLevel.removeEntity}: its id removed, or a new
+     * player of its id added on a respawn, {@code ClientLevel.addEntity}): {@code Entity.setRemoved} stops its riding
+     * and that of its passengers (decompiled 1.21.11).
+     */
+    private void selfRemoved(long seq) {
+        Head vehicle = self.vehicle == NONE ? null : heads.get(self.vehicle);
+        if (vehicle != null) {
+            boolean first = firstPassengerIsSelf(vehicle);
+            vehicle.passengers.remove((Integer) self.id);
+            passengersChanged(seq, vehicle, first);
+        }
+        self.vehicle = NONE;
+        for (int passenger : self.passengers) {
+            Head p = heads.get(passenger);
+            if (p != null) {
+                p.vehicle = NONE;
+                enqueue(seq, passenger, new Op.Vehicle(seq, NONE));
+            }
+        }
+        self.passengers.clear();
+    }
+
+    /** The client's own player is the vehicle's first passenger ({@code getControllingPassenger} reads the first). */
+    private boolean firstPassengerIsSelf(Head vehicle) {
+        return self != null && vehicle != self && !vehicle.passengers.isEmpty() && vehicle.passengers.getFirst() == self.id;
     }
 
     private static boolean couldAcceptPassenger(Head vehicle) {
@@ -1036,6 +1093,8 @@ public final class ClientEntities {
         heads.clear();
         self.vehicle = NONE;
         self.passengers.clear();
+        vehicleSent = null; // the client's packets may be lost too
+        vehicleSentAtTick = null;
         complete = false;
         playerInfoComplete = false;
         gameModes.clear();
@@ -1276,6 +1335,9 @@ public final class ClientEntities {
         }
         tickNext.clear();
         selfSentAtTick = selfSent;
+        vehicleSentAtTick = vehicleSent;
+        vehicleSent = null;
+        ticksEnded++;
         report();
     }
 
@@ -1326,6 +1388,9 @@ public final class ClientEntities {
     // --- one candidate: ops -----------------------------------------------------------------------------------
 
     private void apply(Op op, State s, List<State> out) {
+        if (s.selfControls && (op instanceof Op.Move || op instanceof Op.Sync || op instanceof Op.Teleport || op instanceof Op.Vehicle)) {
+            s.controlledFrom = ticksEnded; // it may have moved since the last tick's MoveVehicle (one the client did not control takes them)
+        }
         switch (op) {
             case Op.Add add -> {
                 if (add.maybe()) {
@@ -1341,6 +1406,7 @@ public final class ClientEntities {
                     case Op.KIND_LOSE_POSITION -> {
                         if (s.present) {
                             s.lostPosition = true;
+                            s.rideLost = false;
                         }
                         out.add(s);
                     }
@@ -1373,6 +1439,12 @@ public final class ClientEntities {
                 out.addAll(moved);
             }
             case Op.Sync sync -> {
+                if (s.present && !s.lostAll && s.lostPosition && s.rideLost && !s.selfControls && s.vehicle == NONE
+                        && (s.kind.living() || ClientMotion.interpolatesOnly(s.type))) {
+                    // where the ride left it is not known: within SNAP_RADIUS of the packet's position on each axis, a box
+                    // that holds every start the client interpolates from (one farther is snapped, the sync's other branch)
+                    placed(s, sync.position(), SNAP_RADIUS, sync.yRot(), sync.xRot(), false, sync.seq());
+                }
                 if (!s.present || s.lostAll || s.lostPosition) {
                     out.add(s);
                     return;
@@ -1417,6 +1489,7 @@ public final class ClientEntities {
                         s.pose = data.pose();
                         if (s.pose == POSE_SLEEPING) {
                             s.lostPosition = true; // placed on its bed (setPosToBed), and off it again on waking
+                            s.rideLost = false;
                         }
                     }
                     if (data.flags() != NONE) {
@@ -1485,7 +1558,22 @@ public final class ClientEntities {
                 s.horseMounted = known && s.horse != null ? s.horseMounted(control.seq()) : null;
                 if (s.present && !s.lostAll) {
                     s.lostPosition = true;
+                    s.rideLost = true;
+                    s.selfControls = true;
+                    s.controlledFrom = ticksEnded;
                 }
+                out.add(s);
+            }
+            case Op.Release release -> {
+                if (s.present && !s.lostAll && s.selfControls && s.rideLost && s.vehicle == NONE && s.controlledFrom < ticksEnded
+                        && vehicleSentAtTick != null && (s.kind.living() || ClientMotion.interpolatesOnly(s.type))) {
+                    // Controlled through the last tick, a root vehicle: LocalPlayer.tick sent where it is then
+                    // (ServerboundMoveVehiclePacket.fromEntity) once it had ticked, and nothing moved it since (controlledFrom).
+                    // A client that did not control it in that tick sent none (only a vehicle whose first passenger it is).
+                    ServerboundPacket.MoveVehicle sent = vehicleSentAtTick;
+                    placed(s, sent.position(), 0.0, sent.yaw(), sent.pitch(), true, release.seq());
+                }
+                s.selfControls = false;
                 out.add(s);
             }
             case Op.Saddle saddle -> {
@@ -1520,6 +1608,7 @@ public final class ClientEntities {
                     if (vehicle.vehicleId() != NONE) {
                         s.pose = POSE_STANDING; // Entity.startRiding sets the standing pose
                         s.lostPosition = true; // a passenger is placed by its vehicle (positionRider)
+                        s.rideLost = true;
                     }
                     s.vehicle = vehicle.vehicleId();
                 }
@@ -1696,6 +1785,42 @@ public final class ClientEntities {
         s.rotMoved = true;
     }
 
+    /**
+     * An entity off its ride ({@link State#rideLost}: no passenger, no longer moved by the client's own player) placed
+     * again: at {@code at} within {@code radius}, its rotation known or not ({@code rotationKnown}). Off the ride it
+     * stays where the ride left it until a packet moves it: {@code handleEntityPositionSync} skips only an entity the
+     * client controls ({@code isLocalInstanceAuthoritative}), then interpolates it to the packet's position, or snaps it
+     * there from farther than {@link #SNAP_DISTANCE_SQR} (decompiled 1.21.11). Its motion is not known; it was not
+     * interpolating (a controlled entity cancels it; a sync starts a new one either way).
+     */
+    private static void placed(State s, Vec3d at, double radius, float yRot, float xRot, boolean rotationKnown, long seq) {
+        s.lostPosition = false;
+        s.rideLost = false;
+        setPos(s, at.x(), at.y(), at.z(), radius);
+        setYRot(s, yRot);
+        setXRot(s, xRot);
+        s.rRot = rotationKnown ? 0.0F : 360.0F;
+        s.steps = 0;
+        s.hasPrevPos = false;
+        s.posMoved = false;
+        s.hasPrevRot = false;
+        s.rotMoved = false;
+        s.motion = null;
+        s.hasGround = false;
+        if (!s.kind.living()) {
+            // a boat keeps the motion the ride left until its next tick zeroes it: a last tick's start not known stands for
+            // that (its state at a mount before then is not exact)
+            s.hasTickStart = true;
+            s.sx = s.x;
+            s.sy = s.y;
+            s.sz = s.z;
+            s.rStart = Double.POSITIVE_INFINITY;
+        }
+        if (s.horse != null) {
+            s.horse = s.horse.motionSet(seq, false, s.x, s.y, s.z, s.rPos);
+        }
+    }
+
     /** The position changes outside interpolation: a running interpolation sees it as a movement since its last step. */
     private static void setPos(State s, double x, double y, double z, double radius) {
         s.x = x;
@@ -1747,7 +1872,16 @@ public final class ClientEntities {
                 out.add(s);
                 return;
             }
-            if (!s.kind.living()) {
+            if (!s.kind.living() && s.rideLost) {
+                // Wherever its ride left it, it may have fallen out of the world and been discarded (checkBelowWorld), or not.
+                // Gone, it keeps its state at its player's mount: the movement check reads that of every candidate.
+                State gone = State.absent();
+                gone.applied = s.applied;
+                gone.mounted = s.mounted;
+                gone.horseMounted = s.horseMounted;
+                out.add(gone);
+                branches++;
+            } else if (!s.kind.living()) {
                 s.lostAll = true; // wherever it went, it may have fallen out of the world and been discarded (checkBelowWorld)
             }
             out.add(s);
@@ -1755,6 +1889,7 @@ public final class ClientEntities {
         }
         if (s.vehicle != NONE) {
             s.lostPosition = true; // passengers are ticked by their vehicle, which places them
+            s.rideLost = true;
             out.add(s);
             return;
         }
@@ -1787,7 +1922,9 @@ public final class ClientEntities {
             if (below == Tri.FALSE) {
                 boatTick(s, lower, out);
             } else {
-                out.add(State.absent());
+                State gone = State.absent();
+                gone.applied = s.applied; // the ops it processed stay processed
+                out.add(gone);
             }
             return;
         }
@@ -2018,7 +2155,7 @@ public final class ClientEntities {
         int x1 = VanillaMath.floor(s.x + s.rPos) >> 4;
         int z0 = VanillaMath.floor(s.z - s.rPos) >> 4;
         int z1 = VanillaMath.floor(s.z + s.rPos) >> 4;
-        if ((long) (x1 - x0 + 1) * (z1 - z0 + 1) > 16) {
+        if ((long) (x1 - x0 + 1) * (z1 - z0 + 1) > MAX_TICKING_CHUNKS) {
             return Tri.MAYBE;
         }
         Tri result = null;
@@ -2425,7 +2562,7 @@ public final class ClientEntities {
      * counted: {@code self}, and entities WhyNotAC lost track of only if the replica is complete.
      */
     public boolean mayHavePusherNear(int self, double minX, double minY, double minZ, double maxX, double maxY, double maxZ, double unknownRadius) {
-        return mayHaveNear(self, NONE, minX, minY, minZ, maxX, maxY, maxZ, unknownRadius, this::pushesOrCollides);
+        return mayHaveNear(self, NONE, minX, minY, minZ, maxX, maxY, maxZ, unknownRadius, true, this::pushesOrCollides);
     }
 
     /**
@@ -2436,7 +2573,7 @@ public final class ClientEntities {
      * {@code unknownRadius} of the box, whatever its size.
      */
     public boolean mayHaveEntityNear(int self, double minX, double minY, double minZ, double maxX, double maxY, double maxZ, double unknownRadius) {
-        return mayHaveNear(self, NONE, minX, minY, minZ, maxX, maxY, maxZ, unknownRadius, null);
+        return mayHaveNear(self, NONE, minX, minY, minZ, maxX, maxY, maxZ, unknownRadius, false, null);
     }
 
     /**
@@ -2447,7 +2584,7 @@ public final class ClientEntities {
      */
     public boolean mayHaveBuildingBlockerNear(int self, double minX, double minY, double minZ, double maxX, double maxY, double maxZ,
             double unknownRadius) {
-        return mayHaveNear(self, NONE, minX, minY, minZ, maxX, maxY, maxZ, unknownRadius, this::blocksBuilding);
+        return mayHaveNear(self, NONE, minX, minY, minZ, maxX, maxY, maxZ, unknownRadius, false, this::blocksBuilding);
     }
 
     private boolean blocksBuilding(String type) {
@@ -2462,11 +2599,11 @@ public final class ClientEntities {
      */
     public boolean mayHaveVehicleColliderNear(int self, int vehicle, double minX, double minY, double minZ, double maxX, double maxY, double maxZ,
             double unknownRadius) {
-        return mayHaveNear(self, vehicle, minX, minY, minZ, maxX, maxY, maxZ, unknownRadius, this::pushesOrCollides);
+        return mayHaveNear(self, vehicle, minX, minY, minZ, maxX, maxY, maxZ, unknownRadius, true, this::pushesOrCollides);
     }
 
     private boolean mayHaveNear(int self, int other, double minX, double minY, double minZ, double maxX, double maxY, double maxZ,
-            double unknownRadius, java.util.function.Predicate<String> counts) { // counts null: every entity
+            double unknownRadius, boolean collision, java.util.function.Predicate<String> counts) { // counts null: every entity
         if (!complete) {
             return true;
         }
@@ -2481,7 +2618,7 @@ public final class ClientEntities {
             for (State candidate : track.candidates) {
                 for (State st : prefixes(track, candidate, applicable)) {
                     boolean known = !st.lostAll;
-                    if (known && !st.present) {
+                    if (known && !st.present || collision && ridden(st)) {
                         continue;
                     }
                     String type = st.type != null ? st.type : head != null ? head.type : null;
@@ -2551,7 +2688,7 @@ public final class ClientEntities {
      * push are followed by {@link #pushers}.
      */
     public boolean mayHaveColliderNear(int self, double minX, double minY, double minZ, double maxX, double maxY, double maxZ, double unknownRadius) {
-        return mayHaveNear(self, NONE, minX, minY, minZ, maxX, maxY, maxZ, unknownRadius, ClientEntities::collidesOrPushesItself);
+        return mayHaveNear(self, NONE, minX, minY, minZ, maxX, maxY, maxZ, unknownRadius, true, ClientEntities::collidesOrPushesItself);
     }
 
     /**
@@ -2717,10 +2854,20 @@ public final class ClientEntities {
         return ticking == Tri.TRUE;
     }
 
+    /**
+     * The client's own player rides it, as its first passenger ({@link State#selfControls}): {@code Entity.canCollideWith}
+     * and {@code Entity.push} skip an entity of the player's own root vehicle ({@code isPassengerOfSameVehicle}), so it
+     * neither stops nor pushes the player (decompiled 1.21.11). A state where it does is one where the player rides,
+     * whatever its own movement says.
+     */
+    private static boolean ridden(State st) {
+        return st.present && !st.lostAll && st.selfControls;
+    }
+
     /** One candidate's push at the box ({@link #pushers}): the pusher, or null for none; throws where it is not known. */
     private Pusher push(int id, State st, Head head, double minX, double minY, double minZ, double maxX, double maxY, double maxZ,
             boolean beforeSelf, double unknownRadius) throws NotKnown {
-        if (!st.lostAll && !st.present) {
+        if (!st.lostAll && !st.present || ridden(st)) {
             return null;
         }
         // A candidate lost in place keeps its type (a non-living entity the client moves, which may have fallen out of the world).
@@ -3119,6 +3266,9 @@ public final class ClientEntities {
         /** The client's own player became the controlling passenger of this vehicle: from now on it moves it itself. */
         record Control(long seq) implements Op {}
 
+        /** The client's own player is no longer this vehicle's first passenger: it no longer moves it ({@code isLocalInstanceAuthoritative}). */
+        record Release(long seq) implements Op {}
+
         /** A pig's first passenger after {@code SetPassengers}: {@code RIDER_NONE}, {@code RIDER_SELF}, {@code RIDER_PLAYER} or {@code RIDER_OTHER}. */
         record Rider(long seq, int rider) implements Op {}
 
@@ -3135,6 +3285,15 @@ public final class ClientEntities {
         boolean lostAll;
         /** Present, but where it is is not known (a passenger, a vehicle the player may control, client physics). */
         boolean lostPosition;
+        /**
+         * {@link #lostPosition} only to a ride: a vehicle the client's own player may control ({@link Op.Control}) or a
+         * passenger its vehicle places. Not a living one: it may have fallen out of the world, or not ({@link #tick}).
+         */
+        boolean rideLost;
+        /** The client's own player may control it ({@link Op.Control}, until {@link Op.Release}): it takes no position from the packets. */
+        boolean selfControls;
+        /** {@link #ticksEnded} when it was last controlled or may have been moved while controlled: a release after a later tick places it where that tick's MoveVehicle said. */
+        long controlledFrom;
         EntityTypes.Kind kind;
         String type;
         /** {@code ClientMotion.keptAtMount(type)}, worked out once with the type (read at every ground flag and merge). */
@@ -3352,6 +3511,9 @@ public final class ClientEntities {
             c.present = present;
             c.lostAll = lostAll;
             c.lostPosition = lostPosition;
+            c.rideLost = rideLost;
+            c.selfControls = selfControls;
+            c.controlledFrom = controlledFrom;
             c.kind = kind;
             c.type = type;
             c.keptAtMount = keptAtMount;
@@ -3478,7 +3640,8 @@ public final class ClientEntities {
                         && java.util.Objects.equals(horseMounted, o.horseMounted);
             }
             if (kind != o.kind || !java.util.Objects.equals(type, o.type) || player != o.player || addedSeq != o.addedSeq || minY != o.minY
-                    || lostPosition != o.lostPosition
+                    || lostPosition != o.lostPosition || rideLost != o.rideLost || selfControls != o.selfControls
+                    || controlledFrom != o.controlledFrom
                     || vehicle != o.vehicle || pose != o.pose || flags != o.flags || baby != o.baby || Double.compare(scale, o.scale) != 0
                     || Double.compare(scaleLow, o.scaleLow) != 0 || Double.compare(scaleHigh, o.scaleHigh) != 0
                     || data0 != o.data0 || data1 != o.data1 || anim != o.anim || animO != o.animO || spectator != o.spectator
