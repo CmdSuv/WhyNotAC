@@ -375,6 +375,57 @@ public final class OnFoot {
     }
 
     /**
+     * The motion a passenger's own tick leaves the player in plain air (decompiled 1.21.11): {@code Entity.rideTick} zeroes
+     * it and runs the player's tick, whose {@code LivingEntity.aiStep} travels as on foot ({@code Player.canSimulateMovement}
+     * and {@code isEffectiveAi} hold for the local player, and {@code Player.travel} passes a passenger straight to
+     * {@code LivingEntity.travel}); {@code Player.tick} keeps a passenger off the ground, so {@code travelInAir} takes no
+     * block friction and the flying speed ({@code Player.getFlyingSpeed}: 0.02, sprinting 0.026). Its input is the rider's
+     * ({@link Horse#riderInput}: neither an item in use nor sneaking slows a passenger); the move it makes is horizontal and
+     * changes the motion only by a collision, which the passenger's own {@code MovePlayer.Rot} reports, and by a block's
+     * speed factor; then gravity (slow falling's, as the motion is not upward) and the air's drag. {@code positionRider}
+     * then moves the player back to its seat, but leaves the motion. Valid only where nothing else acts on it: no fluid
+     * pushes or holds it, no climbable, no block it is inside or above moves or slows it, no entity pushes it, it neither
+     * levitates nor glides, and its {@code Rot} reported no collision ({@link #cleanSeatSpace}).
+     */
+    public static Vec3d seatMotion(PlayerState.Keys keys, float yRot, boolean sprinting, boolean slowFalling) {
+        float[] input = Horse.riderInput(keys);
+        Vec3d moved = Vec3d.inputVector(new Vec3d(input[0], 0.0, input[1]), sprinting ? 0.025999999F : 0.02F, yRot);
+        double vy = moved.y();
+        vy -= slowFalling ? Math.min(GRAVITY, 0.01) : GRAVITY;
+        float drag = 1.0F * 0.91F;
+        return new Vec3d(moved.x() * drag, vy * 0.98F, moved.z() * drag);
+    }
+
+    /**
+     * Whether the blocks in the box (inclusive block coordinates) leave a passenger's own tick to {@link #seatMotion}: no
+     * fluid (bar water where {@code waterAllowed}: a boat not under water keeps its passenger out of the water,
+     * {@code Entity.updateInWaterStateAndDoWaterCurrentPushing}, so it neither pushes nor holds it), nothing that moves or
+     * holds what is inside it ({@link #MOVING_INSIDE}), no climbable nor trapdoor, and no speed factor but 1. A block not
+     * known throws {@link Colliders.Unknown}.
+     */
+    public static boolean cleanSeatSpace(int minX, int minY, int minZ, int maxX, int maxY, int maxZ, Colliders.World world, boolean waterAllowed)
+            throws Colliders.Unknown {
+        BlockStates states = world.states();
+        for (int bx = minX; bx <= maxX; bx++) {
+            for (int by = minY; by <= maxY; by++) {
+                for (int bz = minZ; bz <= maxZ; bz++) {
+                    int s = Terrain.state(world, new BlockPos(bx, by, bz));
+                    byte fluid = states.fluidKind(s);
+                    if (fluid != BlockStates.FLUID_NONE && !(waterAllowed && fluid == BlockStates.FLUID_WATER)) {
+                        return false;
+                    }
+                    String block = states.block(s);
+                    if (MOVING_INSIDE.contains(block) || CLIMBABLE.contains(block) || block.endsWith("_trapdoor")
+                            || Float.floatToIntBits(states.speedFactor(s)) != Float.floatToIntBits(1.0F)) {
+                        return false;
+                    }
+                }
+            }
+        }
+        return true;
+    }
+
+    /**
      * Whether the step reads every one of these block states alike wherever it meets them: the same collision geometry,
      * flags and friction, speed and jump factors, none holding a fluid; a block the step or {@link Colliders} tells
      * apart by its name ({@link #namedInMovement}) only as the very same state. A block that may hold any of them then

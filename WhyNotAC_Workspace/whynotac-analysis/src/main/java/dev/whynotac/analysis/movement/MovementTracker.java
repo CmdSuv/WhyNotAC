@@ -318,6 +318,21 @@ public final class MovementTracker {
     private boolean dismountTeleportFallClean;
     private int dismountWaitTicks;
     /**
+     * The motions a passenger's own tick may have left the player in tick {@link #seatMotionTick} ({@link OnFoot#seatMotion}),
+     * which a dismount teleport keeping the motion ({@code DELTA_X}..{@code DELTA_Z}) hands to its first tick on foot; null
+     * where not known exactly.
+     */
+    private List<Vec3d> seatMotion;
+    private long seatMotionTick = Long.MIN_VALUE;
+    /** The root vehicle's position the client sent ({@code MoveVehicle}) in its last ticks: [tick, x, y, z], newest first. */
+    private final java.util.ArrayDeque<double[]> vehicleMoves = new java.util.ArrayDeque<>();
+    /**
+     * {@link #seatMotion} as it was when the dismount teleport came, and the tick it is for: null when a packet the client
+     * processed after that tick, before the teleport, may have changed the player's motion.
+     */
+    private List<Vec3d> dismountSeatMotion;
+    private long dismountSeatTick = Long.MIN_VALUE;
+    /**
      * Two-tick verified ground-settled teleport anchor (P4): an absolute-position, zero-delta {@code PlayerPosition}
      * accepted on foot in clean standing space (Stage 1: clears old pose/fluids/stuck/support/onGround) followed on the
      * very next tick by a stationary ground landing (Stage 2: resets {@code fallDistance = 0}, proves independence of
@@ -498,7 +513,10 @@ public final class MovementTracker {
                 dismountedPendingTeleport = false;
                 dismountFallClean = false;
                 dismountTeleportFallClean = false;
+                dismountSeatMotion = null;
                 dismountWaitTicks = 0;
+                seatMotion = null;
+                vehicleMoves.clear();
                 clearTeleportAnchor();
                 baseOnFootRotKnown = false;
                 teamChange(gap.sequence(), ClientTeams.LOST); // until a login
@@ -986,14 +1004,14 @@ public final class MovementTracker {
         boolean sprintBefore = sentBefore.sprinting(); // and its sprint (sendIsSprintingIfNeeded: what it is after each tick on foot)
         observeBase(in); // the anchor below starts from what the client sent in this very tick
         Tick riding = rideTick(number, end, in, w, world, entities, keysBefore, sprintBefore);
-        if (tickCertainlyOnFoot) {
-            if (base.ticking() && !sentUnsure && in.move != null && in.move.hasRotation()) {
-                baseOnFootYRot = in.move.yaw();
-                baseOnFootXRot = in.move.pitch();
-                baseOnFootRotKnown = true;
-            }
-        } else if (!tickCertainlyRiding && in.move != null && in.move.hasRotation()) {
-            baseOnFootRotKnown = false;
+        seatMotion = seatMotion(number, in, w, riding, world, entities);
+        seatMotionTick = number;
+        vehicleMoves.addFirst(in.vehicleMoves.size() == 1
+                ? new double[] {number, in.vehicleMoves.getFirst().position().x(), in.vehicleMoves.getFirst().position().y(),
+                        in.vehicleMoves.getFirst().position().z()}
+                : new double[] {number, Double.NaN, Double.NaN, Double.NaN});
+        while (vehicleMoves.size() > 3) {
+            vehicleMoves.removeLast();
         }
         Tick result;
         if (hypotheses != null) {
@@ -1004,6 +1022,16 @@ public final class MovementTracker {
         }
         if (riding != null) {
             result = riding; // the player rides: its own tick has no claim, the boat's or the horse's may
+        }
+        // after the anchors, which read what the client last sent on foot before this tick
+        if (tickCertainlyOnFoot) {
+            if (base.ticking() && !sentUnsure && in.move != null && in.move.hasRotation()) {
+                baseOnFootYRot = in.move.yaw();
+                baseOnFootXRot = in.move.pitch();
+                baseOnFootRotKnown = true;
+            }
+        } else if (!tickCertainlyRiding && in.move != null && in.move.hasRotation()) {
+            baseOnFootRotKnown = false;
         }
         unresolvedUses(in);
         settleBookkeeping(number, end, in);
@@ -2830,7 +2858,7 @@ public final class MovementTracker {
             dismountAccepted = true;
         }
         if (dismountTeleport != null && dismountAccepted) {
-            List<Hypothesis> dismounted = baseReliable ? dismountAnchor(in, w, world, entities, baseBefore, sentBefore) : null;
+            List<Hypothesis> dismounted = baseReliable ? dismountAnchor(number, in, w, world, entities, baseBefore, sentBefore) : null;
             if (dismounted != null) {
                 dismountTeleport = null;
                 dismountAccepted = false;
@@ -2962,6 +2990,7 @@ public final class MovementTracker {
     private Hypothesis advanceBase(long must) {
         Hypothesis b = new Hypothesis(null, base, baseSent, Hypothesis.ALL_WINDOWS, Hypothesis.AUTO_JUMP_ANY, Hypothesis.ALL_COSINES, baseApplied);
         Hypothesis fresh = null;
+        boolean motionTouched = false; // since the client's last tick: a packet that may have changed the player's motion
         for (long i = baseApplied; i < must; i++) {
             var pendingEvent = pendingAt(i);
             ClientboundPacket packet = pendingEvent.packet();
@@ -3036,10 +3065,12 @@ public final class MovementTracker {
                 dismountWaitTicks = 0;
             } else if (dismountedPendingTeleport
                     && packet instanceof ClientboundPacket.PlayerPosition teleport && b.self().vehicle() == -1
-                    && isAbsoluteDismountTeleport(teleport)) {
+                    && (isAbsoluteDismountTeleport(teleport) || isMotionKeepingDismountTeleport(teleport))) {
                 dismountTeleport = teleport;
                 dismountTeleportSequence = pendingEvent.sequence();
                 dismountTeleportFallClean = dismountFallClean;
+                dismountSeatMotion = motionTouched ? null : seatMotion; // what the last tick, the passenger's, left
+                dismountSeatTick = seatMotionTick;
                 dismountAccepted = false;
                 dismountedPendingTeleport = false;
                 dismountFallClean = false;
@@ -3049,6 +3080,7 @@ public final class MovementTracker {
                 dismountAccepted = false;
                 dismountTeleportFallClean = false;
             }
+            motionTouched |= touchesOwnMotion(packet);
         }
         base = b.self();
         baseSent = b.sent();
@@ -3267,6 +3299,42 @@ public final class MovementTracker {
                 && teleport.deltaMovement().isFinite();
     }
 
+    /**
+     * A dismount teleport ({@code LivingEntity.dismountVehicle}) that keeps the motion the player had as a passenger: an
+     * absolute position, the motion relative on some axis ({@code DELTA_X}..{@code DELTA_Z}), and the rotation kept, so
+     * that {@code ROTATE_DELTA} turns the motion by nothing ({@code PositionMoveRotation.calculateAbsolute}, decompiled
+     * 1.21.11: by the old rotation less the new).
+     */
+    private static boolean isMotionKeepingDismountTeleport(ClientboundPacket.PlayerPosition teleport) {
+        Set<RelativeFlag> r = teleport.relatives();
+        boolean keepsMotion = r.contains(RelativeFlag.DELTA_X) || r.contains(RelativeFlag.DELTA_Y) || r.contains(RelativeFlag.DELTA_Z);
+        boolean rotationKept = r.contains(RelativeFlag.Y_ROT) && r.contains(RelativeFlag.X_ROT) && teleport.yaw() == 0.0F && teleport.pitch() == 0.0F;
+        return keepsMotion && !r.contains(RelativeFlag.X) && !r.contains(RelativeFlag.Y) && !r.contains(RelativeFlag.Z)
+                && !r.contains(RelativeFlag.UNKNOWN) && (!r.contains(RelativeFlag.ROTATE_DELTA) || rotationKept)
+                && Double.isFinite(teleport.position().x()) && Double.isFinite(teleport.position().y()) && Double.isFinite(teleport.position().z())
+                && teleport.deltaMovement().isFinite() && Float.isFinite(teleport.yaw()) && Float.isFinite(teleport.pitch());
+    }
+
+    /**
+     * A packet the client handles by changing the player's motion, or may (decompiled 1.21.11): its motion, an explosion's
+     * knockback, a teleport of it, a new player or level, another camera, one not translated.
+     */
+    private boolean touchesOwnMotion(ClientboundPacket packet) {
+        return switch (packet) {
+            case ClientboundPacket.Login ignored -> true;
+            case ClientboundPacket.Respawn ignored -> true;
+            case ClientboundPacket.Untranslatable ignored -> true;
+            case ClientboundPacket.SetCamera ignored -> true;
+            case ClientboundPacket.PlayerPosition ignored -> true;
+            case ClientboundPacket.SetEntityMotion m -> m.entityId() == selfId;
+            case ClientboundPacket.Explosion e -> e.playerKnockback() != null;
+            case ClientboundPacket.TeleportEntity t -> t.entityId() == selfId;
+            case ClientboundPacket.EntityPositionSync sync -> sync.entityId() == selfId;
+            case ClientboundPacket.MoveEntity mv -> mv.entityId() == selfId;
+            default -> false;
+        };
+    }
+
     private boolean clearsDismountTeleport(ClientboundPacket packet, int baseVehicle) {
         if (baseVehicle != -1) {
             return true;
@@ -3285,7 +3353,140 @@ public final class MovementTracker {
         };
     }
 
-    private List<Hypothesis> dismountAnchor(TickInput in, long[] w, ClientWorld world, ClientEntities entities,
+    /**
+     * How far a passenger's box may be from its vehicle's position, horizontally, below and above (blocks), for a vehicle
+     * of its type's size: the 1.21.11 passenger attachments reach 1.7 out (a happy ghast's) and under 5 up.
+     */
+    private static final double SEAT_REACH = 2.5;
+    private static final double SEAT_BELOW = 1.5;
+    private static final double SEAT_ABOVE = 8.0;
+
+    /**
+     * {@link #seatMotion} for tick {@code number}, from what the client sent in it as a passenger: null unless the client
+     * certainly rode one vehicle all the tick, with the packets it processed known, and the player's own tick in it moved as
+     * {@link OnFoot#seatMotion} says. That needs, decompiled 1.21.11: its {@code MovePlayer.Rot} (sent after the player's
+     * tick, {@code LocalPlayer.tick}) reporting no collision and no ground; a player in scope but for the vehicle, neither
+     * levitating, gliding nor spinning; a root vehicle whose position it sent in this tick and the two before
+     * ({@code MoveVehicle}: the seat this tick started from is the one {@code positionRider} set after the last, and the
+     * tick before decides a stuck speed), around which no block and no entity acts on a passenger
+     * ({@link OnFoot#cleanSeatSpace}; water only under a boat the boat model followed and found not under water) and no
+     * piston or shulker may move it. Both sprint states are tried: the sprint the client sends follows its tick.
+     */
+    private List<Vec3d> seatMotion(long number, TickInput in, long[] w, Tick riding, ClientWorld world, ClientEntities entities) {
+        if (!tickCertainlyRiding || w[0] != w[1] || !base.ticking() || sentUnsure || clientVehicles == null || clientVehicles.size() != 1
+                || baseMayGlide || lastGlideStart != Long.MIN_VALUE && lastBaseFlags < lastGlideStart || spinMayRun > 0 || base.spinAttack()
+                || in.moves != 1 || in.vehicleMoves.size() != 1 || vehicleMoves.size() < 2) {
+            return null;
+        }
+        ServerboundPacket.MovePlayer rot = in.move;
+        if (rot == null || rot.hasPosition() || !rot.hasRotation() || rot.onGround() || rot.horizontalCollision() || !Float.isFinite(rot.yaw())) {
+            return null;
+        }
+        SelfState self = base;
+        if (self.gameMode() != SelfState.SURVIVAL && self.gameMode() != SelfState.ADVENTURE || self.flying() || self.mayFly()
+                || !self.otherAttributes().isEmpty() || !self.camera() || self.noGravity() || !(self.health() > 0.0F)
+                || self.effects().levitation() > 0) {
+            return null;
+        }
+        double[] last = vehicleMoves.getFirst(); // the tick before: the seat this tick started from
+        double[] before = List.copyOf(vehicleMoves).get(1);
+        if (last[0] != number - 1 || before[0] != number - 2 || Double.isNaN(last[1]) || Double.isNaN(before[1])) {
+            return null;
+        }
+        Vec3d now = in.vehicleMoves.getFirst().position();
+        double minX = Math.min(now.x(), Math.min(last[1], before[1])) - SEAT_REACH;
+        double minY = Math.min(now.y(), Math.min(last[2], before[2])) - SEAT_BELOW;
+        double minZ = Math.min(now.z(), Math.min(last[3], before[3])) - SEAT_REACH;
+        double maxX = Math.max(now.x(), Math.max(last[1], before[1])) + SEAT_REACH;
+        double maxY = Math.max(now.y(), Math.max(last[2], before[2])) + SEAT_ABOVE;
+        double maxZ = Math.max(now.z(), Math.max(last[3], before[3])) + SEAT_REACH;
+        if (!Double.isFinite(minX + minY + minZ + maxX + maxY + maxZ)) {
+            return null;
+        }
+        int vehicle = clientVehicles.iterator().next();
+        String type = entities.type(vehicle);
+        if (type == null || !entities.unscaled(vehicle)) {
+            return null; // its seats where its type puts them: within the reach around its position
+        }
+        boolean boat = type.endsWith("_boat") || type.endsWith("_raft");
+        if (boat) {
+            if (riding == null || riding.outcome() != Outcome.EXPLAINED || ride == null || ride.unclaimed != null || ride.states.isEmpty()) {
+                return null;
+            }
+            for (BoatState s : ride.states) {
+                if (s.status() == BoatState.Status.UNDER_WATER || s.status() == BoatState.Status.UNDER_FLOWING_WATER) {
+                    return null; // AbstractBoat.isUnderWater: its passenger is in the water
+                }
+            }
+        }
+        if (!self.border().known() && !self.border().farFrom(minX, minZ, maxX, maxZ, BORDER_MARGIN)) {
+            return null;
+        }
+        View view = new View(world, entities, selfId);
+        try {
+            if (!OnFoot.cleanSeatSpace((int) Math.floor(minX), (int) Math.floor(minY), (int) Math.floor(minZ), (int) Math.floor(maxX),
+                    (int) Math.floor(maxY), (int) Math.floor(maxZ), view, boat)) {
+                return null;
+            }
+        } catch (Colliders.Unknown e) {
+            return null;
+        }
+        if (entities.mayHaveVehicleColliderNear(selfId, vehicle, minX - ENTITY_MARGIN, minY - ENTITY_MARGIN, minZ - ENTITY_MARGIN,
+                maxX + ENTITY_MARGIN, maxY + ENTITY_MARGIN, maxZ + ENTITY_MARGIN, UNKNOWN_ENTITY_RADIUS)
+                || world.mayMoveEntitiesIn((int) Math.floor(minX) - MOVER_MARGIN, (int) Math.floor(minY) - MOVER_MARGIN,
+                (int) Math.floor(minZ) - MOVER_MARGIN, (int) Math.floor(maxX) + MOVER_MARGIN, (int) Math.floor(maxY) + MOVER_MARGIN,
+                (int) Math.floor(maxZ) + MOVER_MARGIN, Long.MIN_VALUE + 1)) {
+            return null;
+        }
+        PlayerState.Keys keys = baseSent.input(); // this tick's: the input it sends follows the tick that used it
+        boolean slowFalling = self.effects().slowFalling();
+        Set<Vec3d> out = new LinkedHashSet<>();
+        out.add(OnFoot.seatMotion(keys, rot.yaw(), false, slowFalling));
+        out.add(OnFoot.seatMotion(keys, rot.yaw(), true, slowFalling));
+        return List.copyOf(out);
+    }
+
+    /**
+     * The motion the dismount teleport leaves the player with, for its first tick on foot ({@code number}), each one it may
+     * be: the teleport's own for one that sets it, else the motion of the passenger's last tick ({@link #seatMotion},
+     * the tick right before) turned by {@code ROTATE_DELTA} through no angle, then each axis the teleport keeps plus the
+     * teleport's ({@code PositionMoveRotation.calculateAbsolute}, decompiled 1.21.11: {@code Vec3.xRot} then
+     * {@code Vec3.yRot} by {@code Mth.cos}/{@code Mth.sin} of 0, so 1.0F and 0.0F, in that float arithmetic). Null when
+     * that motion is not known exactly.
+     */
+    private List<Vec3d> dismountDeltas(long number, ClientboundPacket.PlayerPosition tp) {
+        if (isAbsoluteDismountTeleport(tp)) {
+            return List.of(tp.deltaMovement());
+        }
+        if (!isMotionKeepingDismountTeleport(tp) || dismountSeatMotion == null || dismountSeatTick != number - 1) {
+            return null;
+        }
+        Set<RelativeFlag> r = tp.relatives();
+        Vec3d change = tp.deltaMovement();
+        Set<Vec3d> out = new LinkedHashSet<>();
+        for (Vec3d v : dismountSeatMotion) {
+            double x = v.x();
+            double y = v.y();
+            double z = v.z();
+            if (r.contains(RelativeFlag.ROTATE_DELTA)) {
+                float cos = 1.0F; // Mth.cos(0.0F)
+                float sin = 0.0F; // Mth.sin(0.0F)
+                double y1 = y * cos + z * sin;
+                double z1 = z * cos - y * sin;
+                double x2 = x * cos + z1 * sin;
+                double z2 = z1 * cos - x * sin;
+                x = x2;
+                y = y1;
+                z = z2;
+            }
+            out.add(new Vec3d(r.contains(RelativeFlag.DELTA_X) ? x + change.x() : change.x(),
+                    r.contains(RelativeFlag.DELTA_Y) ? y + change.y() : change.y(),
+                    r.contains(RelativeFlag.DELTA_Z) ? z + change.z() : change.z()));
+        }
+        return List.copyOf(out);
+    }
+
+    private List<Hypothesis> dismountAnchor(long number, TickInput in, long[] w, ClientWorld world, ClientEntities entities,
             SelfState baseBefore, Hypothesis.Sent sentBefore) {
         ClientboundPacket.PlayerPosition tp = dismountTeleport;
         if (tp == null || w[0] != w[1] || !base.ticking() || baseBefore.outOfScope() != null || !in.blockUses.isEmpty()
@@ -3305,7 +3506,20 @@ public final class MovementTracker {
         }
         float yaw = tp.relatives().contains(RelativeFlag.Y_ROT) ? sentBefore.yRot() + tp.yaw() : tp.yaw();
         float pitch = tp.relatives().contains(RelativeFlag.X_ROT) ? sentBefore.xRot() + tp.pitch() : tp.pitch();
-        Hypothesis.Sent startSent = sentBefore;
+        // A passenger's tick sends its rotation without taking it as the last one sent (LocalPlayer.tick, decompiled 1.21.11:
+        // only sendPosition sets yRotLast and the rest), so the client compares its first rotation on foot with the one it
+        // last sent on foot. What else it last sent on foot (position, flags, reminder) decides only whether this tick sends
+        // a position: when it does, the hypotheses that foresaw it are the ones kept, and both sides set all of it from it.
+        ServerboundPacket.MovePlayer move = in.move;
+        if (!baseOnFootRotKnown || move == null || !move.hasPosition()) {
+            return null;
+        }
+        Hypothesis.Sent startSent = new Hypothesis.Sent(sentBefore.x(), sentBefore.y(), sentBefore.z(), baseOnFootYRot, baseOnFootXRot,
+                sentBefore.onGround(), sentBefore.horizontalCollision(), sentBefore.positionReminder(), sentBefore.sprinting(), sentBefore.input());
+        List<Vec3d> deltas = dismountDeltas(number, tp);
+        if (deltas == null) {
+            return null;
+        }
         View view = new View(world, entities, selfId);
         Set<Hypothesis> anchored = new LinkedHashSet<>();
         Map<StepKey, OnFoot.Step> steps = new HashMap<>();
@@ -3316,30 +3530,32 @@ public final class MovementTracker {
         boolean[] modOpts = {present, !present};
         double initialFallDistance = dismountTeleportFallClean ? 0.0 : Double.NaN;
         try {
-            for (boolean ground : groundOpts) {
-                for (boolean crouch : crouchOpts) {
-                    PlayerState.Pose pose = crouch ? PlayerState.Pose.CROUCHING : PlayerState.Pose.STANDING;
-                    PlayerState cand = new PlayerState(tx, ty, tz, tp.deltaMovement(), yaw, pitch, ground, false, false, ground,
-                            ground, initialFallDistance, sentBefore.sprinting(), present, crouch, pose, sentBefore.input(), 0, 0, 0, null,
-                            false, Vec3d.ZERO, false, false, false, false, null, 0);
-                    Box box = cand.box();
-                    if (!baseBefore.border().known() && !baseBefore.border().farFrom(box.minX(), box.minZ(), box.maxX(), box.maxZ(), BORDER_MARGIN)) {
-                        return null;
-                    }
-                    view.check(box.minX(), box.minY(), box.minZ(), box.maxX(), box.maxY(), box.maxZ(), true);
-                    for (boolean mod : modOpts) {
-                        SelfState self = mod == present ? baseBefore : baseBefore.withSpeed(baseBefore.speed().setSprinting(mod));
-                        PlayerState p = mod == present ? cand : withSprintModifier(cand, mod);
-                        Hypothesis baseHyp = new Hypothesis(p, self, startSent, Hypothesis.ALL_WINDOWS,
-                                baseBefore.firstTick() ? Hypothesis.AUTO_JUMP_ON : Hypothesis.AUTO_JUMP_ANY, lockedCosineMask, baseApplied);
-                        List<Hypothesis> withUses = usesAtAnchor(baseHyp);
-                        if (withUses == null) {
-                            continue;
+            for (Vec3d delta : deltas) {
+                for (boolean ground : groundOpts) {
+                    for (boolean crouch : crouchOpts) {
+                        PlayerState.Pose pose = crouch ? PlayerState.Pose.CROUCHING : PlayerState.Pose.STANDING;
+                        PlayerState cand = new PlayerState(tx, ty, tz, delta, yaw, pitch, ground, false, false, ground,
+                                ground, initialFallDistance, sentBefore.sprinting(), present, crouch, pose, sentBefore.input(), 0, 0, 0, null,
+                                false, Vec3d.ZERO, false, false, false, false, null, 0);
+                        Box box = cand.box();
+                        if (!baseBefore.border().known() && !baseBefore.border().farFrom(box.minX(), box.minZ(), box.maxX(), box.maxZ(), BORDER_MARGIN)) {
+                            return null;
                         }
-                        for (Hypothesis u : withUses) {
-                            simulate(u, in, view, anchored, steps, predictions);
-                            if (anchored.size() > MAX_HYPOTHESES) {
-                                return null;
+                        view.check(box.minX(), box.minY(), box.minZ(), box.maxX(), box.maxY(), box.maxZ(), true);
+                        for (boolean mod : modOpts) {
+                            SelfState self = mod == present ? baseBefore : baseBefore.withSpeed(baseBefore.speed().setSprinting(mod));
+                            PlayerState p = mod == present ? cand : withSprintModifier(cand, mod);
+                            Hypothesis baseHyp = new Hypothesis(p, self, startSent, Hypothesis.ALL_WINDOWS,
+                                    baseBefore.firstTick() ? Hypothesis.AUTO_JUMP_ON : Hypothesis.AUTO_JUMP_ANY, lockedCosineMask, baseApplied);
+                            List<Hypothesis> withUses = usesAtAnchor(baseHyp);
+                            if (withUses == null) {
+                                continue;
+                            }
+                            for (Hypothesis u : withUses) {
+                                simulate(u, in, view, anchored, steps, predictions);
+                                if (anchored.size() > MAX_HYPOTHESES) {
+                                    return null;
+                                }
                             }
                         }
                     }

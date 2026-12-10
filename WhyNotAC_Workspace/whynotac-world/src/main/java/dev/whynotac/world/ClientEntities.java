@@ -2335,6 +2335,24 @@ public final class ClientEntities {
     }
 
     /**
+     * Whether {@code entityId}'s size is its type's in every state the client may hold for it ({@code Attributes.SCALE}
+     * 1, whatever it may have had since its last tick): where its passengers sit is then where its type puts them. False
+     * when not followed.
+     */
+    public boolean unscaled(int entityId) {
+        Track track = tracks.get(entityId);
+        if (track == null || track.candidates.isEmpty()) {
+            return false;
+        }
+        for (State state : track.candidates) {
+            if (Double.compare(state.scale, 1.0) != 0 || Double.compare(state.scaleLow, 1.0) != 0 || Double.compare(state.scaleHigh, 1.0) != 0) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    /**
      * The client's state for the horse {@code entityId} at its player's mount, one per candidate (equal ones once); null
      * when not known for some candidate: the mount not processed in it, the horse not followed before (lost, or ridden
      * by the player before), or not a horse.

@@ -64,6 +64,7 @@ Amaç: Dürüst trafikte `0` yanlış-pozitif kuralından tek bit bile taviz ver
 - **Teknik Çözüm:**
   - Sunucudan `SetPassengers` (oyuncuyu araçtan çıkaran paket) + `PlayerPosition` (veya istemci `shift` inişi) geldiğinde, iniş konumunu ve sıfırlanmış hızı doğrudan yeni `OnFoot` `Hypothesis` başlangıcı olarak ata.
 - **Kabul Kapısı:** Tekne ve attan indikten sonraki ilk tikten itibaren `0` `UNTRACKED` boşluk.
+- **1.21.11 Paper notu:** Paper'ın iniş ışınlaması hızı koruyan göreli bayraklarla gelir (`Y_ROT`, `X_ROT`, `DELTA_*`, `ROTATE_DELTA`, hepsi sıfırla). İlk yaya tik, yolcunun son tikinin bıraktığı hızla başlar (`OnFoot.seatMotion`: `Entity.rideTick` → havada `travel`, `onGround=false`). Bu hız yalnızca koltuk çevresi temiz, binek ölçeksiz ve araya oyuncunun hızına dokunan paket girmemişse kabul edilir. Yolcunun `Rot` paketi `yRotLast`'ı güncellemez; ilk yaya tik, binmeden önce yayayken gönderilen dönüşle karşılaştırılır. Tam parkurda (`064536`) çapalanan iniş 4'ten 13'e çıktı; `UNEXPLAINED` 0; gerçek istemcinin hızı, açıklanan her tikte hipotezler arasında (`truthMissing` 0).
 
 ### `PH7-05` — Yakın Varlık İtmesi (`Entity.push`) Zarflama Motoru
 - **Sorun Noktası:** [`MovementTracker.java#L1392-L1409`](../whynotac-analysis/src/main/java/dev/whynotac/analysis/movement/MovementTracker.java#L1392-L1409).

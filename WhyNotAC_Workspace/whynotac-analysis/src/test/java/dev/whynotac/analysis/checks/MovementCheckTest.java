@@ -27,6 +27,7 @@ import dev.whynotac.protocol.packet.BlockFace;
 import dev.whynotac.protocol.packet.BlockPosition;
 import dev.whynotac.protocol.packet.ClientboundPacket;
 import dev.whynotac.protocol.packet.Hand;
+import dev.whynotac.protocol.packet.RelativeFlag;
 import dev.whynotac.protocol.packet.ServerboundPacket;
 import dev.whynotac.protocol.packet.Stack;
 import dev.whynotac.protocol.session.PlayerSession;
@@ -3938,6 +3939,71 @@ class MovementCheckTest {
         // And an immediate cheat right after dismount re-anchoring is caught.
         tick(FORWARD, 0.0F, 0.0F, new Vec3d(0.0, 0.25, 0.0));
         assertTrue(count(MovementTracker.Outcome.UNEXPLAINED) >= 1, String.valueOf(ticks.subList(dismountIdx, ticks.size())));
+    }
+
+    /**
+     * Paper's dismount ({@code LivingEntity.dismountVehicle}): the passengers' list, then a teleport that keeps the rotation
+     * and the motion ({@code Y_ROT}, {@code X_ROT}, {@code DELTA_*}, {@code ROTATE_DELTA}, all by nothing), so the first
+     * tick on foot starts from the motion the passenger's last tick left; that tick sent its rotation without taking it as
+     * the last one sent. {@code beforeTeleport} reaches the client between the last ride tick and the teleport.
+     */
+    private void dismountKeepingMotion(double x, double y, double z, ClientboundPacket beforeTeleport, Vec3d motion) {
+        out(new ClientboundPacket.SetPassengers(BOAT, new int[] {}));
+        if (beforeTeleport != null) {
+            out(beforeTeleport);
+        }
+        int id = ++teleportId;
+        out(new ClientboundPacket.PlayerPosition(id, new Vec3d(x, y, z), Vec3d.ZERO, 0.0F, 0.0F, Set.of(RelativeFlag.Y_ROT, RelativeFlag.X_ROT,
+                RelativeFlag.DELTA_X, RelativeFlag.DELTA_Y, RelativeFlag.DELTA_Z, RelativeFlag.ROTATE_DELTA)));
+        out(new ClientboundPacket.RemoveEntities(new int[] {BOAT}));
+        sync();
+        player = new PlayerState(x, y, z, motion, 30.0F, 0.0F, false, false, false, false, false, 0.0,
+                false, false, false, PlayerState.Pose.STANDING, NONE, 0, 0, 0, null, false, Vec3d.ZERO,
+                false, false, false, false, null, 0);
+        in(new ServerboundPacket.AcceptTeleportation(id));
+        in(new ServerboundPacket.MovePlayer(x, y, z, 30.0F, 0.0F, true, true, false, false)); // handleMovePlayer's reply
+    }
+
+    @Test
+    void aDismountKeepingThePassengersMotionReanchorsAtOnce() throws Exception {
+        ticks(5, NONE, 30.0F);
+        boatOnGround(6.5, 6.5);
+        mount(6.5, 6.5);
+        for (int i = 0; i < 10; i++) {
+            rideTick(FORWARD, Vec3d.ZERO);
+        }
+        // the passenger's own tick (Entity.rideTick, LivingEntity.travelInAir, not on the ground): from rest, the rider's
+        // forward key at 0.98F (LocalPlayer.modifyInput) at the flying speed 0.02F, then gravity, friction 0.91F and 0.98F
+        Vec3d input = Vec3d.inputVector(new Vec3d(0.0, 0.0, 0.98F), 0.02F, 30.0F);
+        Vec3d seat = new Vec3d(input.x() * 0.91F, (0.0 - 0.08) * 0.98F, input.z() * 0.91F);
+        dismountKeepingMotion(10.5, 64.0, 10.5, null, seat);
+        int dismountIdx = ticks.size();
+        ticks(5, FORWARD, 30.0F);
+        List<MovementTracker.Tick> post = ticks.subList(dismountIdx, ticks.size());
+        assertEquals("anchored: dismounted", post.getFirst().reason(), String.valueOf(post));
+        assertTrue(post.subList(1, post.size()).stream().allMatch(t -> t.outcome() == MovementTracker.Outcome.EXPLAINED), String.valueOf(post));
+        assertEquals(List.of(), evidence);
+        tick(FORWARD, 30.0F, 0.0F, new Vec3d(0.0, 0.25, 0.0));
+        assertTrue(count(MovementTracker.Outcome.UNEXPLAINED) >= 1, String.valueOf(ticks.subList(dismountIdx, ticks.size())));
+    }
+
+    @Test
+    void aDismountKeepingAMotionTheServerSetIsNotAnchoredOnTheSeat() throws Exception {
+        ticks(5, NONE, 30.0F);
+        boatOnGround(6.5, 6.5);
+        mount(6.5, 6.5);
+        for (int i = 0; i < 10; i++) {
+            rideTick(NONE, Vec3d.ZERO);
+        }
+        // ClientPacketListener.handleSetEntityMotion on the passenger, kept by the teleport: not what its tick left
+        Vec3d push = new Vec3d(0.3, 0.2, -0.1);
+        dismountKeepingMotion(10.5, 64.0, 10.5, new ClientboundPacket.SetEntityMotion(SELF, push, push), push);
+        int dismountIdx = ticks.size();
+        ticks(5, NONE, 30.0F);
+        List<MovementTracker.Tick> post = ticks.subList(dismountIdx, ticks.size());
+        assertTrue(post.stream().noneMatch(t -> "anchored: dismounted".equals(t.reason())), String.valueOf(post));
+        assertEquals(0, count(MovementTracker.Outcome.UNEXPLAINED), String.valueOf(post));
+        assertEquals(List.of(), evidence);
     }
 
     @Test
