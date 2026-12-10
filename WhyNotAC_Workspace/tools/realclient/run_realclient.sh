@@ -460,12 +460,13 @@ echo "tp $NAME 52.5 -60 32.5 0 0" > "$FIFO"; sleep 1.5
 python3 -I "$HERE/course.py" "$DISPLAY_NUM" e/0.05 -/0.8 move:71:134/0.3 Shift_L,Button1/0.1 -/0.4 move:36:0/0.3 Shift_L,Button1/0.1 -/0.4 \
   move:-252:-116/0.3 Shift_L,Button1/0.1 -/0.4 Escape/0.05 -/0.8; sleep 0.5
 # Running on after the claim was lost (#102), from x 40.5, z 88.5 east by a little south (yaw -80: off the axes, where the
-# motion along the one the run does not follow would only halve towards zero), looking 50 degrees down: walking, an
-# empty-handed use on the ground ahead (a use the movement check does not resolve: it ends the claim), walking on for four
-# seconds; then the same sprinting, then sprint-jumping. The movement check takes the player up again while it runs
-# (MovementTracker's run anchor: the motion of a steady run on even ground is known exactly within one to three seconds,
-# jumps included), never waiting for it to stand still.
-echo "item replace entity $NAME weapon.mainhand with minecraft:air" > "$FIFO"; echo "item replace entity $NAME weapon.offhand with minecraft:air" > "$FIFO"
+# motion along the one the run does not follow would only halve towards zero), looking 50 degrees down: walking, a stick's
+# use on the ground ahead (Item.useOn and Item.use pass: nothing changes, but the movement check resolves only uses of
+# block items and of an empty hand, so this one ends the claim), walking on for four seconds; then the same sprinting,
+# then sprint-jumping. The movement check takes the player up again while it runs (MovementTracker's run anchor: the
+# motion of a steady run on even ground is known exactly within one to three seconds, jumps included), never waiting for
+# it to stand still.
+echo "item replace entity $NAME weapon.mainhand with minecraft:stick" > "$FIFO"; echo "item replace entity $NAME weapon.offhand with minecraft:air" > "$FIFO"
 sleep 0.5; echo "tp $NAME 40.5 -60 88.5 -80 50" > "$FIFO"; sleep 2.0
 run_course w/1.0 w,Button3/0.1 w/4.0 -/1.0 w,Control_L/1.0 w,Control_L,Button3/0.1 w,Control_L/4.0 -/1.0 \
   w,Control_L,space/1.0 w,Control_L,space,Button3/0.1 w,Control_L,space/6.0 -/1.0; sleep 0.5

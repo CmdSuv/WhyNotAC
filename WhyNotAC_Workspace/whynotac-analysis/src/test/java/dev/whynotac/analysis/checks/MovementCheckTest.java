@@ -2686,12 +2686,13 @@ class MovementCheckTest {
 
     @Test
     void aPlayerStandingStillIsTrackedAgainAfterAnUnmodelledTick() throws Exception {
+        holdItem("minecraft:stick", 1);
         ticks(10, FORWARD, 30.0F);
-        // a block used far away: not modelled, no claim
+        // a block used far away with an item that places no block: not modelled, no claim
         in(new ServerboundPacket.UseItemOn(dev.whynotac.protocol.packet.Hand.MAIN_HAND, new dev.whynotac.protocol.packet.BlockPosition(-40, 63, -40),
                 dev.whynotac.protocol.packet.BlockFace.UP, new Vec3d(-39.5, 64.0, -39.5), false, false, 1));
         tick(FORWARD, 30.0F, 0.0F, Vec3d.ZERO);
-        assertEquals(1, count(MovementTracker.Outcome.NO_CLAIM));
+        assertEquals(1, count(MovementTracker.Outcome.NO_CLAIM), String.valueOf(ticks));
         ticks(50, NONE, 30.0F); // standing still: two identical position reminders, 20 ticks apart
         int anchoredAt = ticks.size();
         ticks(40, SPRINT_JUMP, 60.0F);
