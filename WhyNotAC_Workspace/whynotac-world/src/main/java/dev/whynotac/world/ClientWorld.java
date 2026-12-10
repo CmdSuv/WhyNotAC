@@ -1354,6 +1354,29 @@ public final class ClientWorld {
     }
 
     /**
+     * Whether use {@code sequence} clicked a block whose class declares neither {@code useItemOn} nor
+     * {@code useWithoutItem} ({@link BlockStates#INTERACTIVE}) in every state the client may have held there. With nothing
+     * in the hand such a use changes no block (decompiled 1.21.11 {@code MultiPlayerGameMode.performUseItemOn}: the
+     * defaults return {@code TRY_WITH_EMPTY_HAND} and {@code PASS}, and an empty stack is not used), sneaking or not.
+     * False where what the client held there is not known or a use the replica cannot locate comes before.
+     */
+    public boolean clickedInert(int sequence) {
+        if (storage == null || hasUnlocatedPredictionBefore(sequence)) {
+            return false;
+        }
+        int[][] before = useBefore.get(sequence);
+        if (uses.get(sequence) == null || before == null || before[0] == null || before[0].length == 0) {
+            return false;
+        }
+        for (int s : before[0]) {
+            if (states.has(s, BlockStates.INTERACTIVE)) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    /**
      * Resolves an interactive non-sneaking right-click open/close toggle ({@code useWithoutItem}) on a wooden or
      * copper {@code _trapdoor}, {@code _fence_gate}, or two-block {@code _door}. Returns {@code null} for iron
      * doors/trapdoors, copper doors/trapdoors when holding an axe or honeycomb, unknown neighbours, or any ambiguity.

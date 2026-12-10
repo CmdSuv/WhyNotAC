@@ -1586,6 +1586,47 @@ class MovementCheckTest {
         assertEquals(0, count(MovementTracker.Outcome.UNEXPLAINED), String.valueOf(ticks));
     }
 
+    /**
+     * An empty main hand on a block that does nothing with a use passes, and the client tries the empty off hand too
+     * (Minecraft.startUseItem; MultiPlayerGameMode.performUseItemOn): two uses, one tick, no block changed.
+     */
+    private void useEmptyHandsOn(int x, int y, int z) throws Colliders.Unknown {
+        List<Stack> items = new ArrayList<>();
+        for (int i = 0; i < 46; i++) {
+            items.add(Stack.EMPTY);
+        }
+        out(new ClientboundPacket.ContainerSetContent(0, 1, items, Stack.EMPTY));
+        sync();
+        ticks(3, NONE, -90.0F, 0.0F);
+        for (Hand hand : List.of(Hand.MAIN_HAND, Hand.OFF_HAND)) {
+            keybinds.add(new ServerboundPacket.UseItemOn(hand, new BlockPosition(x, y, z), BlockFace.WEST,
+                    new Vec3d(x, y + 0.5, z + 0.5), false, false, ++blockSequence));
+        }
+        tick(NONE, -90.0F, 0.0F, Vec3d.ZERO);
+        out(new ClientboundPacket.BlockChangedAck(blockSequence));
+        sync();
+        ticks(4, NONE, -90.0F, 0.0F);
+    }
+
+    @Test
+    void anEmptyHandUseOnABlockThatDoesNothingWithItKeepsTheClaim() throws Exception {
+        place(2, 64, 0, STONE);
+        int before = ticks.size() + 3;
+        useEmptyHandsOn(2, 64, 0);
+        List<MovementTracker.Tick> segment = ticks.subList(before, ticks.size());
+        assertTrue(segment.stream().allMatch(t -> t.outcome() == MovementTracker.Outcome.EXPLAINED), String.valueOf(segment));
+        assertEquals(List.of(), evidence);
+    }
+
+    @Test
+    void anEmptyHandUseOnABlockThatMayActEndsTheClaimAsBefore() throws Exception {
+        place(2, 64, 0, STATES.stateOf("minecraft:stone_button", "face=floor,facing=north,powered=false"));
+        useEmptyHandsOn(2, 64, 0); // a button presses itself on the client: not resolved
+        assertTrue(ticks.stream().anyMatch(t -> t.outcome() != MovementTracker.Outcome.EXPLAINED
+                && "item use on a block: the stack in the hand is not known".equals(t.reason())), String.valueOf(ticks));
+        assertEquals(0, count(MovementTracker.Outcome.UNEXPLAINED), String.valueOf(ticks));
+    }
+
     @Test
     void aCooldownTheServerSentEndsTheClaimAtABlockUse() throws Exception {
         holdStone(64);

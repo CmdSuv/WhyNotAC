@@ -2358,8 +2358,10 @@ public final class MovementTracker {
      * the uses on a block since it was last set (each takes one at most) leave one; the blocks decide where it goes
      * ({@link ClientWorld#placement}); no entity that keeps blocks out is near; and the player's box is in the way of the new block in every
      * state or in none ({@code Level.isUnobstructed}: entities with {@code blocksBuilding}, the player too). In the way,
-     * nothing is placed and the use fails; else the block is placed. Returns null when every use is resolved, else why
-     * not (the ones before stay resolved).
+     * nothing is placed and the use fails; else the block is placed. A use whose hand is empty in every inventory state,
+     * on a block that is not {@link BlockStates#INTERACTIVE} in any state the client may hold there, changes no block
+     * ({@link ClientWorld#clickedInert}). Returns null when every use is resolved, else why not (the ones before stay
+     * resolved).
      */
     private String resolveBlockUses(TickInput in, List<Hypothesis> starts, ClientWorld world, ClientEntities entities) {
         if (cooldownMayRun || starts.stream().anyMatch(h -> !h.self().cooldowns().isEmpty())) {
@@ -2401,6 +2403,7 @@ public final class MovementTracker {
             }
         }
         BlockStates states = world.states();
+        ServerboundPacket.UseItemOn inert = null; // the last use resolved as an empty hand's on an inert block
         for (int i = 0; i < slots.length; i++) {
             ServerboundPacket.UseItemOn use = in.blockUses.get(i);
             int slot = slots[i];
@@ -2439,6 +2442,16 @@ public final class MovementTracker {
             }
             if ((unresolvedUseSlots & 1 << slot) != 0) {
                 return "a use not resolved took from the stack";
+            }
+            if (!views.isEmpty() && emptyInEveryView(views, slot)
+                    && (world.clickedInert(use.sequence()) || inert != null && inert.sequence() == use.sequence() - 1 && inert.position().equals(use.position()))) {
+                // Nothing in the hand, nothing the block does with it. The use just before in this tick, on the same block
+                // and inert, tells it as well: the client processes no packet between two uses of one tick
+                // (Minecraft.handleKeybinds), and that one changed nothing there.
+                world.resolveUse(use.sequence(), null, 0);
+                inert = use;
+                in.resolvedBlockUses = i + 1;
+                continue;
             }
             int inTick = 0; // this tick's uses with the slot, and those before this one
             int before = 0;
@@ -2594,6 +2607,17 @@ public final class MovementTracker {
             }
         }
         world.resolveItemUseBlock(use.sequence(), at, placed.state());
+        return true;
+    }
+
+    /** Whether the hand's stack ({@code slot}: a hotbar slot, or {@link ClientInventory#HOTBAR} for the off hand) is known empty in every view. */
+    private static boolean emptyInEveryView(List<ClientInventory.View> views, int slot) {
+        for (ClientInventory.View v : views) {
+            Stack s = slot == ClientInventory.HOTBAR ? v.offhand() : v.hotbar().get(slot);
+            if (s == null || !s.isEmpty()) {
+                return false;
+            }
+        }
         return true;
     }
 
