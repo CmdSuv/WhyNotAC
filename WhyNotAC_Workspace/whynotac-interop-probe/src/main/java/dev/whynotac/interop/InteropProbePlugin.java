@@ -5,6 +5,9 @@ import org.bukkit.Bukkit;
 import org.bukkit.command.Command;
 import org.bukkit.command.CommandSender;
 import org.bukkit.entity.Player;
+import org.bukkit.event.EventHandler;
+import org.bukkit.event.Listener;
+import org.bukkit.event.player.PlayerJoinEvent;
 import org.bukkit.plugin.java.JavaPlugin;
 import org.bukkit.util.Vector;
 
@@ -20,8 +23,14 @@ import org.bukkit.util.Vector;
  *       (a PacketEvents listener, otherwise a raw Netty handler), so the client never receives it.
  * </ul>
  * Every action is logged with a {@code [wnprobe]} line naming the path used.
+ *
+ * <p>It also lets every player who joins fly ({@code mayfly}, not flying). The probe client stands still whatever keys
+ * it sends and does not follow the knockback above: no vanilla client on foot moves so, and the on-foot movement model
+ * would rightly find it unexplained wherever it can follow the player. A player who may fly is outside that model's
+ * scope, so the movement checks make no claim on the probe and only its deliberate violations open cases. The
+ * abilities go out with the join, before the chunk the client needs before its first tick.
  */
-public final class InteropProbePlugin extends JavaPlugin {
+public final class InteropProbePlugin extends JavaPlugin implements Listener {
 
     private Edge edge;
 
@@ -29,7 +38,14 @@ public final class InteropProbePlugin extends JavaPlugin {
     public void onEnable() {
         boolean packetEvents = Bukkit.getPluginManager().isPluginEnabled("packetevents");
         edge = packetEvents ? new PacketEventsEdge(getLogger()) : new RawEdge(getLogger());
+        getServer().getPluginManager().registerEvents(this, this);
         getLogger().info("[wnprobe] ready, below-game path: " + edge.name());
+    }
+
+    @EventHandler
+    public void onJoin(PlayerJoinEvent event) {
+        event.getPlayer().setAllowFlight(true);
+        getLogger().info("[wnprobe] may fly: " + event.getPlayer().getName());
     }
 
     @Override

@@ -31,6 +31,10 @@ face its look enters (tick 426), which must open nothing.
 It also attacks the nearest husk (tick 300), well within reach, which must open nothing. Before each attack its
 mouse turns its look to the target, as a player does.
 
+It never walks: it stands where it spawned whatever keys it sends, and does not follow the knockback it is sent. No
+vanilla client on foot does that, so the test server lets it fly (WhyNotACInteropProbe, from its join): a player who
+may fly is outside the on-foot movement model, whose checks then make no claim on it.
+
 It also keeps a trace of every transaction ping and every velocity packet addressed to itself, in
 arrival order, with velocities decoded exactly as the client's LpVec3 codec does: the ground truth the
 server-side timeline must match.
