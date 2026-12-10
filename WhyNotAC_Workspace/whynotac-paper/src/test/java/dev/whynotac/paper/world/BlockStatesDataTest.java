@@ -252,6 +252,45 @@ class BlockStatesDataTest {
         return BuiltInRegistries.FLUID.getKey(fluid.getType()) + "/" + fluid.getAmount() + "/" + (falling ? 1 : 0);
     }
 
+    /**
+     * {@code ClientWorld.MENU_BLOCKS}: each name is a block whose {@code useWithoutItem} is one of the methods read in the
+     * client's bytecode (they only return SUCCESS off the server), and none declares {@code useItemOn}, so an empty hand
+     * reaches {@code useWithoutItem} and the client changes no block.
+     */
+    @Test
+    void theMenuBlocksAreTheReadClassesAndDeclareNoItemUse() throws Exception {
+        List<Class<?>> read = List.of(net.minecraft.world.level.block.ChestBlock.class, net.minecraft.world.level.block.EnderChestBlock.class,
+                net.minecraft.world.level.block.BarrelBlock.class, net.minecraft.world.level.block.CraftingTableBlock.class,
+                net.minecraft.world.level.block.SmithingTableBlock.class, net.minecraft.world.level.block.AbstractFurnaceBlock.class,
+                net.minecraft.world.level.block.HopperBlock.class, net.minecraft.world.level.block.DispenserBlock.class,
+                net.minecraft.world.level.block.BrewingStandBlock.class, net.minecraft.world.level.block.StonecutterBlock.class,
+                net.minecraft.world.level.block.LoomBlock.class, net.minecraft.world.level.block.GrindstoneBlock.class,
+                net.minecraft.world.level.block.CartographyTableBlock.class, net.minecraft.world.level.block.EnchantingTableBlock.class,
+                net.minecraft.world.level.block.AnvilBlock.class, net.minecraft.world.level.block.CrafterBlock.class);
+        java.lang.reflect.Method useWithoutItem = methods(net.minecraft.world.level.block.state.BlockBehaviour.class, "useWithoutItem")[0];
+        java.lang.reflect.Method[] useItemOn = methods(net.minecraft.world.level.block.state.BlockBehaviour.class, "useItemOn");
+        java.util.Set<String> seen = new java.util.TreeSet<>();
+        for (Block block : BuiltInRegistries.BLOCK) {
+            String name = BuiltInRegistries.BLOCK.getKey(block).toString();
+            if (!dev.whynotac.world.ClientWorld.MENU_BLOCKS.contains(name)) {
+                continue;
+            }
+            seen.add(name);
+            assertTrue(!declares(block.getClass(), useItemOn), name + " declares useItemOn");
+            Class<?> owner = block.getClass();
+            while (owner != Block.class) {
+                try {
+                    owner.getDeclaredMethod(useWithoutItem.getName(), useWithoutItem.getParameterTypes());
+                    break;
+                } catch (NoSuchMethodException e) {
+                    owner = owner.getSuperclass();
+                }
+            }
+            assertTrue(read.contains(owner), name + ": useWithoutItem of " + owner);
+        }
+        assertEquals(new java.util.TreeSet<>(dev.whynotac.world.ClientWorld.MENU_BLOCKS), seen);
+    }
+
     /** {@code Digging.brokenTo}: a block the client's destroyBlock refuses to break (GameMasterBlock) is never finished. */
     @Test
     void everyGameMasterBlockIsUnbreakable() {

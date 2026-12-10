@@ -2387,8 +2387,8 @@ public final class MovementTracker {
      * ({@link ClientWorld#placement}); no entity that keeps blocks out is near; and the player's box is in the way of the new block in every
      * state or in none ({@code Level.isUnobstructed}: entities with {@code blocksBuilding}, the player too). In the way,
      * nothing is placed and the use fails; else the block is placed. A use whose hand is empty in every inventory state,
-     * on a block that is not {@link BlockStates#INTERACTIVE} in any state the client may hold there, changes no block
-     * ({@link ClientWorld#clickedInert}). Returns null when every use is resolved, else why not (the ones before stay
+     * on a block that is not {@link BlockStates#INTERACTIVE} in any state the client may hold there, or only opens a menu
+     * on the server ({@link ClientWorld#MENU_BLOCKS}), changes no block ({@link ClientWorld#clickedInert}). Returns null when every use is resolved, else why not (the ones before stay
      * resolved).
      */
     private String resolveBlockUses(TickInput in, List<Hypothesis> starts, ClientWorld world, ClientEntities entities) {

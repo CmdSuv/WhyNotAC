@@ -16,6 +16,7 @@ import java.util.Iterator;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 
 /**
  * The blocks one client holds, rebuilt from the packets it received, in the order it received them.
@@ -1358,7 +1359,8 @@ public final class ClientWorld {
      * {@code useWithoutItem} ({@link BlockStates#INTERACTIVE}) in every state the client may have held there. With nothing
      * in the hand such a use changes no block (decompiled 1.21.11 {@code MultiPlayerGameMode.performUseItemOn}: the
      * defaults return {@code TRY_WITH_EMPTY_HAND} and {@code PASS}, and an empty stack is not used), sneaking or not.
-     * False where what the client held there is not known or a use the replica cannot locate comes before.
+     * A {@link #MENU_BLOCKS} block does the same: it opens its menu on the server only. False where what the client held
+     * there is not known or a use the replica cannot locate comes before.
      */
     public boolean clickedInert(int sequence) {
         if (storage == null || hasUnlocatedPredictionBefore(sequence)) {
@@ -1369,12 +1371,34 @@ public final class ClientWorld {
             return false;
         }
         for (int s : before[0]) {
-            if (states.has(s, BlockStates.INTERACTIVE)) {
+            if (states.has(s, BlockStates.INTERACTIVE) && !MENU_BLOCKS.contains(states.block(s))) {
                 return false;
             }
         }
         return true;
     }
+
+    /**
+     * Blocks whose class declares {@code useWithoutItem} only to open a menu on the server, and no {@code useItemOn}
+     * below {@code BlockBehaviour} (whose default returns {@code TRY_WITH_EMPTY_HAND}). The 1.21.11 client's bytecode
+     * of each {@code useWithoutItem} does nothing but return {@code SUCCESS} where the level is the client's
+     * ({@code isClientSide}, or not a {@code ServerLevel}): ChestBlock (chests, trapped and copper ones inherit it),
+     * EnderChestBlock (it reads the block above, changes nothing), BarrelBlock, CraftingTableBlock, SmithingTableBlock,
+     * AbstractFurnaceBlock, HopperBlock, DispenserBlock (the dropper inherits it), BrewingStandBlock, StonecutterBlock,
+     * LoomBlock, GrindstoneBlock, CartographyTableBlock, EnchantingTableBlock, AnvilBlock, CrafterBlock. So an empty
+     * hand changes no block on the client: the main hand's use succeeds, the off hand's passes. Which class each name
+     * is, and that none declares {@code useItemOn}, is checked against the server's registry (BlockStatesDataTest).
+     */
+    public static final Set<String> MENU_BLOCKS = Set.of(
+            "minecraft:chest", "minecraft:trapped_chest",
+            "minecraft:copper_chest", "minecraft:exposed_copper_chest", "minecraft:weathered_copper_chest", "minecraft:oxidized_copper_chest",
+            "minecraft:waxed_copper_chest", "minecraft:waxed_exposed_copper_chest", "minecraft:waxed_weathered_copper_chest",
+            "minecraft:waxed_oxidized_copper_chest",
+            "minecraft:ender_chest", "minecraft:barrel", "minecraft:crafting_table", "minecraft:smithing_table",
+            "minecraft:furnace", "minecraft:blast_furnace", "minecraft:smoker", "minecraft:hopper", "minecraft:dispenser",
+            "minecraft:dropper", "minecraft:brewing_stand", "minecraft:stonecutter", "minecraft:loom", "minecraft:grindstone",
+            "minecraft:cartography_table", "minecraft:enchanting_table", "minecraft:anvil", "minecraft:chipped_anvil",
+            "minecraft:damaged_anvil", "minecraft:crafter");
 
     /**
      * Resolves an interactive non-sneaking right-click open/close toggle ({@code useWithoutItem}) on a wooden or

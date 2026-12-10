@@ -1592,6 +1592,10 @@ class MovementCheckTest {
      * (Minecraft.startUseItem; MultiPlayerGameMode.performUseItemOn): two uses, one tick, no block changed.
      */
     private void useEmptyHandsOn(int x, int y, int z) throws Colliders.Unknown {
+        useEmptyHandsOn(x, y, z, List.of(Hand.MAIN_HAND, Hand.OFF_HAND));
+    }
+
+    private void useEmptyHandsOn(int x, int y, int z, List<Hand> hands) throws Colliders.Unknown {
         List<Stack> items = new ArrayList<>();
         for (int i = 0; i < 46; i++) {
             items.add(Stack.EMPTY);
@@ -1599,7 +1603,7 @@ class MovementCheckTest {
         out(new ClientboundPacket.ContainerSetContent(0, 1, items, Stack.EMPTY));
         sync();
         ticks(3, NONE, -90.0F, 0.0F);
-        for (Hand hand : List.of(Hand.MAIN_HAND, Hand.OFF_HAND)) {
+        for (Hand hand : hands) {
             keybinds.add(new ServerboundPacket.UseItemOn(hand, new BlockPosition(x, y, z), BlockFace.WEST,
                     new Vec3d(x, y + 0.5, z + 0.5), false, false, ++blockSequence));
         }
@@ -1614,6 +1618,18 @@ class MovementCheckTest {
         place(2, 64, 0, STONE);
         int before = ticks.size() + 3;
         useEmptyHandsOn(2, 64, 0);
+        List<MovementTracker.Tick> segment = ticks.subList(before, ticks.size());
+        assertTrue(segment.stream().allMatch(t -> t.outcome() == MovementTracker.Outcome.EXPLAINED), String.valueOf(segment));
+        assertEquals(List.of(), evidence);
+    }
+
+    @Test
+    void anEmptyHandOpeningAChestKeepsTheClaim() throws Exception {
+        // ChestBlock.useWithoutItem opens the menu on the server only; on the client the main hand's use succeeds, so
+        // no off hand use follows (Minecraft.startUseItem)
+        place(2, 64, 0, STATES.stateOf("minecraft:chest", "facing=east,type=single,waterlogged=false"));
+        int before = ticks.size() + 3;
+        useEmptyHandsOn(2, 64, 0, List.of(Hand.MAIN_HAND));
         List<MovementTracker.Tick> segment = ticks.subList(before, ticks.size());
         assertTrue(segment.stream().allMatch(t -> t.outcome() == MovementTracker.Outcome.EXPLAINED), String.valueOf(segment));
         assertEquals(List.of(), evidence);
