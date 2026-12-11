@@ -461,6 +461,59 @@ final class HorseRide {
         return value;
     }
 
+    /**
+     * What a packet about the horse does to it when that is only a change of each state alike: its motion
+     * ({@code lerpMotion}), a horse's standing (its flags, still tame), data entries {@link #apply} reads none of. Else
+     * null: it sets a field of the ride, may end the claim, or is another packet.
+     */
+    java.util.function.UnaryOperator<HorseState> stateChange(ClientboundPacket packet) {
+        if (packet instanceof ClientboundPacket.SetEntityMotion motion) {
+            Vec3d m = motion.clientMotion();
+            return m.isFinite() ? s -> with(s, m, s.standing()) : null;
+        }
+        if (!(packet instanceof ClientboundPacket.SetEntityData data)) {
+            return null;
+        }
+        java.util.function.UnaryOperator<HorseState> change = java.util.function.UnaryOperator.identity();
+        for (ClientboundPacket.SetEntityData.DataEntry e : data.entries()) {
+            int i = e.index();
+            if (i != 5 && i != 6 && i != 15 && i != 16 && i != 17 && i != 18 && i != 19 && i != ClientEntities.DATA_CAMEL_DASH) {
+                continue; // none of apply's cases reads it
+            }
+            if (!pig && !strider && !ghast && !nautilus && !camel && i == 17 && e.kind() == ClientboundPacket.SetEntityData.Kind.BYTE
+                    && (e.value() & FLAG_TAME) != 0) {
+                boolean standing = (e.value() & FLAG_STANDING) != 0;
+                java.util.function.UnaryOperator<HorseState> before = change;
+                change = s -> {
+                    HorseState t = before.apply(s);
+                    return with(t, t.deltaMovement(), standing);
+                };
+                continue;
+            }
+            return null;
+        }
+        return change;
+    }
+
+    /**
+     * A {@link #stateChange} the client may or may not have made by now: every state either way. Where it made it at an
+     * earlier tick, a state it would not make it in again is kept as well (more states, never fewer).
+     */
+    void fork(java.util.function.UnaryOperator<HorseState> change) {
+        if (unclaimed != null) {
+            return;
+        }
+        Set<HorseState> either = new LinkedHashSet<>(states);
+        for (HorseState s : states) {
+            either.add(change.apply(s));
+        }
+        if (either.size() > MAX_STATES) {
+            unclaim("more than " + MAX_STATES + " horse states");
+            return;
+        }
+        states = List.copyOf(either);
+    }
+
     /** A packet about the horse the client processed during the ride (see the class comment). */
     void apply(ClientboundPacket packet) {
         if (unclaimed != null) {

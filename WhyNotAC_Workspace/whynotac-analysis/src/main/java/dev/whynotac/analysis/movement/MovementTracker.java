@@ -1084,12 +1084,14 @@ public final class MovementTracker {
         boolean ambiguous = false;
         boolean ambiguousMayMount = false;
         boolean ambiguousMayDismount = false;
+        List<RidePacket> ambiguousPackets = new ArrayList<>();
         for (RidePacket p : ridePending) {
             if (p.sequence >= windowEnd) {
                 break;
             }
             p.ambiguous = true; // the client may or may not have processed it before this tick
             ambiguous = true;
+            ambiguousPackets.add(p);
             mayHaveRidden |= p.mayMount;
             ambiguousMayMount |= p.mayMount;
             if (p.packet instanceof ClientboundPacket.SetPassengers || p.packet instanceof ClientboundPacket.RemoveEntities
@@ -1159,7 +1161,7 @@ public final class MovementTracker {
             }
         }
         if (horseRide != null) {
-            return horseTick(number, end, in, w, ambiguous, view, entities);
+            return horseTick(number, end, in, w, ambiguousPackets, view, entities);
         }
         if (ride == null) {
             return null;
@@ -1202,9 +1204,19 @@ public final class MovementTracker {
         return baseGameTime;
     }
 
-    private Tick horseTick(long number, TimelineEvent.Inbound end, TickInput in, long[] w, boolean ambiguous, View view, ClientEntities entities) {
-        if (ambiguous || w[0] != w[1]) {
+    private Tick horseTick(long number, TimelineEvent.Inbound end, TickInput in, long[] w, List<RidePacket> ambiguous, View view,
+            ClientEntities entities) {
+        if (w[0] != w[1]) {
             horseRide.unclaim("packets the client may or may not have processed");
+        }
+        for (RidePacket p : ambiguous) {
+            // processed before this tick or not: where it only changes each state alike, the states either way
+            java.util.function.UnaryOperator<dev.whynotac.physics.HorseState> change = horseRide.unclaimed == null ? horseChange(p) : null;
+            if (change == null) {
+                horseRide.unclaim("packets the client may or may not have processed");
+                break;
+            }
+            horseRide.fork(change);
         }
         if (in.ridingJumps.contains(null)) {
             horseRide.unclaim("a stop of a riding jump, which the client never sends");
@@ -1240,6 +1252,34 @@ public final class MovementTracker {
         horseUnexplained++;
         return new Tick(number, end.sequence(), end.nanoTime(), Outcome.UNEXPLAINED, step.reason(), 0, horseRide.since, null, null, null, sentVehicle,
                 step.closest(), true);
+    }
+
+    /**
+     * A packet about the horse the client processed before this tick: one it may have processed before an earlier tick
+     * (ambiguous then, {@link #horseTick}) that only changes each state alike leaves the states either way, as it did then.
+     */
+    private void applyToHorse(RidePacket p) {
+        java.util.function.UnaryOperator<dev.whynotac.physics.HorseState> change = p.ambiguous ? horseRide.stateChange(p.packet) : null;
+        if (change != null) {
+            horseRide.fork(change);
+        } else {
+            horseRide.apply(p.packet);
+        }
+    }
+
+    /**
+     * What a packet the client may or may not have processed before this tick does to the horse when it only changes
+     * each state alike ({@link HorseRide#stateChange}; the rider's own data where the ride reads none of it), else null.
+     */
+    private java.util.function.UnaryOperator<dev.whynotac.physics.HorseState> horseChange(RidePacket p) {
+        return switch (p.packet) {
+            case ClientboundPacket.SetEntityMotion m when m.entityId() == horseRide.vehicle -> horseRide.stateChange(m);
+            case ClientboundPacket.SetEntityData d when d.entityId() == horseRide.vehicle && d.entityId() != selfId -> horseRide.stateChange(d);
+            // the rider's sprint (its shared flags) is read by a camel only (riderSprinting)
+            case ClientboundPacket.SetEntityData d when d.entityId() == selfId
+                    && (!horseRide.camel || d.entries().stream().noneMatch(e -> e.index() == 0)) -> java.util.function.UnaryOperator.identity();
+            default -> null;
+        };
     }
 
     /** A ride packet the client processed before the tick {@code number}. */
@@ -1333,7 +1373,7 @@ public final class MovementTracker {
                     ride.setMotion(motion.clientMotion());
                 }
                 if (horseRide != null && motion.entityId() == horseRide.vehicle) {
-                    horseRide.apply(motion);
+                    applyToHorse(p);
                 }
             }
             case ClientboundPacket.UpdateAttributes attributes when horseRide != null && attributes.entityId() == horseRide.vehicle ->
@@ -1344,7 +1384,7 @@ public final class MovementTracker {
                     horseRide.apply(equipment);
             case ClientboundPacket.SetEntityData data -> {
                 if (horseRide != null && data.entityId() == horseRide.vehicle) {
-                    horseRide.apply(data);
+                    applyToHorse(p);
                 }
                 if (data.entityId() == selfId) {
                     for (ClientboundPacket.SetEntityData.DataEntry e : data.entries()) {

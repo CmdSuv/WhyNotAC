@@ -2556,6 +2556,95 @@ class MovementCheckTest {
         assertEquals(List.of(), evidence);
     }
 
+    private static HorseState withMotion(HorseState h, Vec3d motion) {
+        return new HorseState(h.x(), h.y(), h.z(), motion, h.yRot(), h.xRot(), h.onGround(), h.horizontalCollision(), h.verticalCollision(),
+                h.verticalCollisionBelow(), h.fallDistance(), h.support(), h.onGroundNoBlocks(), h.stuckSpeedMultiplier(), h.inPowderSnow(),
+                h.noJumpDelay(), h.jumpPendingScale(), h.allowStandSliding(), h.standing(), h.standCounter(), h.interpolation(), h.lavaHeight(),
+                h.suffocating(), h.dashCooldown(), h.dashing());
+    }
+
+    /**
+     * The server sets the horse's motion where the client may or may not process it before its next tick (the ping after
+     * it answered only after that tick): {@code early}, the client did; else it did before the tick after.
+     */
+    private void horseMotionAcrossATick(Vec3d motion, boolean early) throws Colliders.Unknown {
+        out(new ClientboundPacket.SetEntityMotion(HORSE, motion, motion));
+        int id = ping();
+        if (early) {
+            horse = withMotion(horse, motion);
+        }
+        horseRideTick(FORWARD, Vec3d.ZERO, -1);
+        if (!early) {
+            horse = withMotion(horse, motion);
+        }
+        acknowledge(id);
+    }
+
+    @Test
+    void aHorseMotionTheClientSetAfterTheTickItMayHaveSetItBeforeIsFollowed() throws Exception {
+        motionAcrossATickIsFollowed(false);
+    }
+
+    @Test
+    void aHorseMotionTheClientSetBeforeTheTickItMayHaveSetItAfterIsFollowed() throws Exception {
+        motionAcrossATickIsFollowed(true);
+    }
+
+    private void motionAcrossATickIsFollowed(boolean early) throws Exception {
+        ticks(5, NONE, 30.0F);
+        horseOnGround(6.5, 6.5);
+        mountHorse(6.5, 6.5);
+        for (int i = 0; i < 5; i++) {
+            horseRideTick(FORWARD, Vec3d.ZERO, -1);
+        }
+        horseMotionAcrossATick(new Vec3d(0.0, 0.0, 0.6), early);
+        for (int i = 0; i < 10; i++) {
+            horseRideTick(FORWARD, Vec3d.ZERO, -1);
+        }
+        List<MovementTracker.Tick> rides = horseTicks();
+        assertEquals(16, rides.size(), String.valueOf(rides));
+        assertTrue(rides.stream().allMatch(t -> t.outcome() == MovementTracker.Outcome.EXPLAINED), String.valueOf(rides));
+        assertEquals(List.of(), evidence);
+        horseRideTick(FORWARD, new Vec3d(0.0, 0.5, 0.0), -1);
+        assertEquals(1, evidence.size(), String.valueOf(horseTicks()));
+    }
+
+    @Test
+    void aHorseAttributeTheClientMayOrMayNotHaveSetBeforeATickEndsTheClaim() throws Exception {
+        ticks(5, NONE, 30.0F);
+        horseOnGround(6.5, 6.5);
+        mountHorse(6.5, 6.5);
+        for (int i = 0; i < 5; i++) {
+            horseRideTick(FORWARD, Vec3d.ZERO, -1);
+        }
+        out(new ClientboundPacket.UpdateAttributes(HORSE, List.of(new ClientboundPacket.UpdateAttributes.Attribute("minecraft:movement_speed", 0.3F,
+                List.of())))); // the same speed: it sets a field of the ride, not one of each state
+        int id = ping();
+        horseRideTick(FORWARD, Vec3d.ZERO, -1);
+        acknowledge(id);
+        horseRideTick(FORWARD, Vec3d.ZERO, -1);
+        assertEquals("riding: packets the client may or may not have processed", horseTicks().getLast().reason());
+        assertEquals(List.of(), evidence);
+    }
+
+    @Test
+    void aHorseDataEntryOfTheRideTheClientMayOrMayNotHaveSetBeforeATickEndsTheClaim() throws Exception {
+        ticks(5, NONE, 30.0F);
+        horseOnGround(6.5, 6.5);
+        mountHorse(6.5, 6.5);
+        for (int i = 0; i < 5; i++) {
+            horseRideTick(FORWARD, Vec3d.ZERO, -1);
+        }
+        out(new ClientboundPacket.SetEntityData(HORSE, List.of(new ClientboundPacket.SetEntityData.DataEntry(5,
+                ClientboundPacket.SetEntityData.Kind.BOOLEAN, 0)), 0)); // DATA_NO_GRAVITY (as it was): a field of the ride
+        int id = ping();
+        horseRideTick(FORWARD, Vec3d.ZERO, -1);
+        acknowledge(id);
+        horseRideTick(FORWARD, Vec3d.ZERO, -1);
+        assertEquals("riding: packets the client may or may not have processed", horseTicks().getLast().reason());
+        assertEquals(List.of(), evidence);
+    }
+
     @Test
     void aVehicleMoveWhileRidingNothingIsAFinding() throws Exception {
         ticks(10, FORWARD, 30.0F);
