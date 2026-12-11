@@ -73,9 +73,25 @@ public final class OnFoot {
      * @param border           the client's world border at the move ({@link Border}); null when it is far
      * @param leatherBoots     the player wears leather boots ({@code canEntityWalkOnPowderSnow}: it walks on powder snow and
      *                         climbs out of it); null when not known: a tick that reads it is {@link Colliders.Unknown}
+     * @param riptide          a riptide trident let go before the tick: its spin attack strength; null none
+     * @param spinAttack       the server's spin attack flag on the player ({@code isAutoSpinAttack})
+     * @param solids           the boxes of the entities the player collides with ({@code Entity.canCollideWith}: boats and
+     *                         rafts, {@code canBeCollidedWith}) as they stand through the whole tick; {@code getEntityCollisions}
+     *                         reads them wherever the client's tick asks the level for collisions ({@code Entity.collide},
+     *                         {@code noCollision}). Pushes are not in them.
      */
     public record Conditions(boolean foodAllowsSprint, int sprintWindow, boolean autoJumpEnabled, Speed speed, Effects effects, ItemUse use,
-            boolean glider, PlatformCos cosine, Border border, Boolean leatherBoots, Float riptide, boolean spinAttack) {
+            boolean glider, PlatformCos cosine, Border border, Boolean leatherBoots, Float riptide, boolean spinAttack, List<Box> solids) {
+
+        public Conditions {
+            solids = List.copyOf(solids);
+        }
+
+        public Conditions(boolean foodAllowsSprint, int sprintWindow, boolean autoJumpEnabled, Speed speed, Effects effects, ItemUse use,
+                boolean glider, PlatformCos cosine, Border border, Boolean leatherBoots, Float riptide, boolean spinAttack) {
+            this(foodAllowsSprint, sprintWindow, autoJumpEnabled, speed, effects, use, glider, cosine, border, leatherBoots, riptide, spinAttack,
+                    List.of());
+        }
 
         public Conditions(boolean foodAllowsSprint, int sprintWindow, boolean autoJumpEnabled, Speed speed, Effects effects, ItemUse use,
                 boolean glider, PlatformCos cosine, Border border, Boolean leatherBoots) {
@@ -85,13 +101,19 @@ public final class OnFoot {
         /** These conditions with a riptide trident let go before the tick (its spin attack strength; null none). */
         public Conditions withRiptide(Float strength) {
             return new Conditions(foodAllowsSprint, sprintWindow, autoJumpEnabled, speed, effects, use, glider, cosine, border, leatherBoots, strength,
-                    spinAttack);
+                    spinAttack, solids);
         }
 
         /** These conditions with the server's spin attack flag on the player ({@code isAutoSpinAttack}: its living flag 4). */
         public Conditions withSpinAttack(boolean flag) {
             return new Conditions(foodAllowsSprint, sprintWindow, autoJumpEnabled, speed, effects, use, glider, cosine, border, leatherBoots, riptide,
-                    flag);
+                    flag, solids);
+        }
+
+        /** These conditions with the boxes of the entities the player collides with ({@link #solids}). */
+        public Conditions withSolids(List<Box> boxes) {
+            return new Conditions(foodAllowsSprint, sprintWindow, autoJumpEnabled, speed, effects, use, glider, cosine, border, leatherBoots, riptide,
+                    spinAttack, boxes);
         }
         public static final Conditions VANILLA_DEFAULTS = new Conditions(true, DEFAULT_SPRINT_WINDOW, false, Speed.VANILLA, Effects.NONE, null);
 
@@ -890,7 +912,7 @@ public final class OnFoot {
     /** {@code Entity.isFree}: the box moved collides with no block and holds no fluid ({@code containsAnyLiquid}). */
     private boolean isFree(double dx, double dy, double dz) throws Colliders.Unknown {
         Box box = pose.box(x, y, z).move(dx, dy, dz);
-        if (!Colliders.noCollision(world, context(), box)) {
+        if (!noCollision(box)) {
             return false;
         }
         for (int bx = Colliders.floor(box.minX()); bx < VanillaMath.ceil(box.maxX()); bx++) {
@@ -1108,7 +1130,8 @@ public final class OnFoot {
         }
         movement = maybeBackOffFromEdge(movement);
         Box box = pose.box(x, y, z);
-        Vec3d collided = Collide.collide(world, context(), box, movement, onGround, STEP_HEIGHT, List.of());
+        Vec3d collided = Collide.collide(world, context(), box, movement, onGround, STEP_HEIGHT,
+                entityCollisions(box.expandTowards(movement.x(), movement.y(), movement.z())));
         double length = collided.lengthSqr();
         if (length > 1.0E-7 || movement.lengthSqr() - length < 1.0E-7) {
             if (fallDistance != 0.0 && length >= 1.0 && Terrain.mayResetTheFall(world, x, y, z, collided)) {
@@ -1221,7 +1244,7 @@ public final class OnFoot {
     /** {@code Player.canFallAtLeast}: nothing below the box, moved by (dx, dz), down to {@code height}. */
     private boolean canFallAtLeast(double dx, double dz, double height) throws Colliders.Unknown {
         Box box = pose.box(x, y, z);
-        return Colliders.noCollision(world, context(), Box.of(box.minX() + 1.0E-7 + dx, box.minY() - height - 1.0E-7, box.minZ() + 1.0E-7 + dz,
+        return noCollision(Box.of(box.minX() + 1.0E-7 + dx, box.minY() - height - 1.0E-7, box.minZ() + 1.0E-7 + dz,
                 box.maxX() - 1.0E-7 + dx, box.minY(), box.maxZ() - 1.0E-7 + dz));
     }
 
@@ -1400,7 +1423,39 @@ public final class OnFoot {
 
     /** {@code canPlayerFitWithinBlocksAndEntitiesWhen(pose)}. */
     private boolean fits(PlayerState.Pose candidate) throws Colliders.Unknown {
-        return Colliders.noCollision(world, context(), candidate.box(x, y, z).inflate(-1.0E-7, -1.0E-7, -1.0E-7));
+        return noCollision(candidate.box(x, y, z).inflate(-1.0E-7, -1.0E-7, -1.0E-7));
+    }
+
+    /**
+     * {@code CollisionGetter.noCollision(player, box)}: no block shape in the box, no entity the player collides with
+     * ({@link #entityCollisions}), the border not overlapping it.
+     */
+    private boolean noCollision(Box box) throws Colliders.Unknown {
+        return entityCollisions(box).isEmpty() && Colliders.noCollision(world, context(), box);
+    }
+
+    /**
+     * {@code EntityGetter.getEntityCollisions(player, query)}: none for a query smaller than 1e-7 ({@code AABB.getSize});
+     * else the box of each entity the player collides with ({@link Conditions#solids}) that meets the query grown by 1e-7
+     * ({@code getEntities}: {@code AABB.intersects}), as a shape ({@code Shapes.create}).
+     */
+    private List<Voxels> entityCollisions(Box query) {
+        List<Box> solids = conditions.solids();
+        if (solids.isEmpty()) {
+            return List.of();
+        }
+        double size = ((query.maxX() - query.minX()) + (query.maxY() - query.minY()) + (query.maxZ() - query.minZ())) / 3.0;
+        if (size < 1.0E-7) {
+            return List.of();
+        }
+        Box near = query.inflate(1.0E-7, 1.0E-7, 1.0E-7);
+        List<Voxels> out = new java.util.ArrayList<>(solids.size());
+        for (Box b : solids) {
+            if (near.intersects(b.minX(), b.minY(), b.minZ(), b.maxX(), b.maxY(), b.maxZ())) {
+                out.add(VoxelCollisions.create(b));
+            }
+        }
+        return out;
     }
 
     /** {@code moveTowardsClosestSpace} at the four corners: modelled only when no block could suffocate there. */

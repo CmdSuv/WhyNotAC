@@ -2709,6 +2709,115 @@ public final class ClientEntities {
         return mayHaveNear(self, NONE, minX, minY, minZ, maxX, maxY, maxZ, unknownRadius, true, ClientEntities::collidesOrPushesItself);
     }
 
+    /** {@code AbstractBoat.tick}: the box it pushes from is its own grown by these ({@code inflate(0.2F, -0.01F, 0.2F)}). */
+    static final double BOAT_PUSH_ACROSS = 0.2F;
+    static final double BOAT_PUSH_UP = -0.01F;
+
+    /** Boats and rafts ({@code AbstractBoat}): the colliders whose boxes {@link #solids} follows. */
+    static boolean boat(String type) {
+        return type.endsWith("_boat") || type.endsWith("_raft");
+    }
+
+    /**
+     * An entity the client's own player collides with ({@code Entity.canCollideWith}: a boat, {@code canBeCollidedWith}),
+     * its box the same wherever the player's tick reads it: before or after the entity's own tick, which the client may
+     * run on either side of the player's. {@code position}: where it is, whose chunk holds it ({@code blockPosition}).
+     */
+    public record Solid(int id, Vec3d position, EntitySizes.Box box) {}
+
+    /**
+     * {@link #mayHaveColliderNear}, with the boats that may meet the box (inclusive bounds) followed rather than counted:
+     * their boxes, for the player's tick the client just ended. Each such boat must be the same in every state the
+     * client may hold (the candidates, after any prefix of the window since): present, at an exact position, of the
+     * type's exact size, and not moved by its tick in that client tick (not ticked, or ticked from where it is now: a
+     * boat the client does not control moves by interpolation alone), so its box stood through the whole tick, whichever
+     * side of the player's tick its own came on. Null when not known ({@link #whyNotKnown}): every collider
+     * {@link #mayHaveColliderNear} counts but these, a boat lost or whose position is not taken from the packets near the
+     * box, one not exact or moving, or one the client may or may not hold there. Its pushes are {@link #pushers}'.
+     */
+    public List<Solid> solids(int self, double minX, double minY, double minZ, double maxX, double maxY, double maxZ, double unknownRadius) {
+        if (!complete) {
+            whyNotKnown = "entities WhyNotAC lost track of";
+            return null;
+        }
+        if (mayHaveNear(self, NONE, minX, minY, minZ, maxX, maxY, maxZ, unknownRadius, true, t -> collidesOrPushesItself(t) && !boat(t))) {
+            whyNotKnown = "a collider other than a boat, or an entity of a type or size not known";
+            return null;
+        }
+        List<Solid> out = new ArrayList<>(0);
+        long windowEnd = windowEnd();
+        for (Track track : tracks.values()) {
+            if (track.id == self) {
+                continue;
+            }
+            Head head = heads.get(track.id);
+            int applicable = applicable(track, windowEnd);
+            materialize(track);
+            Solid found = null;
+            boolean apart = false;
+            for (State candidate : track.candidates) {
+                for (State st : prefixes(track, candidate, applicable)) {
+                    boolean known = !st.lostAll;
+                    String type = st.type != null ? st.type : head != null ? head.type : null;
+                    if (known && !st.present || ridden(st) || type == null || !boat(type)) {
+                        apart = true; // not a boat here (another type is mayHaveNear's above)
+                        continue;
+                    }
+                    if (!known) {
+                        whyNotKnown = type + " WhyNotAC lost track of";
+                        return null;
+                    }
+                    if (st.lostPosition) {
+                        if (near(serverOrderBase(track.id), minX, minY, minZ, maxX, maxY, maxZ, unknownRadius)) {
+                            whyNotKnown = type + " whose position the client does not take from the packets";
+                            return null;
+                        }
+                        apart = true;
+                        continue;
+                    }
+                    EntitySizes.Size high = sizes.size(type, st.pose, st.baby, st.scaleHigh, st.data0, st.data1, Math.max(st.anim, st.animO));
+                    if (high == null) {
+                        whyNotKnown = type + " of a size not known";
+                        return null;
+                    }
+                    float highHalf = high.width() / 2.0F;
+                    double r = st.rPos;
+                    if (!((st.x - highHalf) - r <= maxX && (st.x + highHalf) + r >= minX && st.y - r <= maxY && (st.y + high.height()) + r >= minY
+                            && (st.z - highHalf) - r <= maxZ && (st.z + highHalf) + r >= minZ)) {
+                        apart = true; // cannot meet the box
+                        continue;
+                    }
+                    EntitySizes.Size low = sizes.size(type, st.pose, st.baby, st.scaleLow, st.data0, st.data1, Math.min(st.anim, st.animO));
+                    if (r != 0 || low == null || !low.equals(high)) {
+                        whyNotKnown = type + " whose box is not known exactly";
+                        return null;
+                    }
+                    if (!st.tickedKnown || st.ticked && !(st.hasTickStart && st.rStart == 0.0 && Double.compare(st.sx, st.x) == 0
+                            && Double.compare(st.sy, st.y) == 0 && Double.compare(st.sz, st.z) == 0)) {
+                        whyNotKnown = type + " that may have moved in its tick";
+                        return null;
+                    }
+                    float half = high.width() / 2.0F;
+                    Solid solid = new Solid(track.id, new Vec3d(st.x, st.y, st.z),
+                            new EntitySizes.Box(st.x - half, st.y, st.z - half, st.x + half, st.y + high.height(), st.z + half));
+                    if (found != null && !found.equals(solid)) {
+                        whyNotKnown = type + " whose possible states differ";
+                        return null;
+                    }
+                    found = solid;
+                }
+            }
+            if (found != null && apart) {
+                whyNotKnown = type(track.id) + " the client may or may not hold there";
+                return null;
+            }
+            if (found != null) {
+                out.add(found);
+            }
+        }
+        return out;
+    }
+
     /**
      * Living types whose tick pushes no player ({@code LivingEntity.pushEntities} and {@code doPush} overridden, decompiled
      * 1.21.11): bats push nothing, armour stands only minecarts, parrots no player; vexes (in their tick) and the ender
@@ -2913,26 +3022,38 @@ public final class ClientEntities {
             }
             return null;
         }
+        // a boat pushes from its box grown by 0.2F across and shrunk by 0.01F up and down (AbstractBoat.tick)
+        boolean boat = boat(type);
+        double across = boat ? BOAT_PUSH_ACROSS : 0.0;
         float highHalf = high.width() / 2.0F;
         double r = st.rPos;
-        double bMinX = (st.x - highHalf) - r;
-        double bMaxX = (st.x + highHalf) + r;
+        double bMinX = (st.x - highHalf) - across - r;
+        double bMaxX = (st.x + highHalf) + across + r;
         double bMinY = st.y - r;
         double bMaxY = (st.y + high.height()) + r;
-        double bMinZ = (st.z - highHalf) - r;
-        double bMaxZ = (st.z + highHalf) + r;
+        double bMinZ = (st.z - highHalf) - across - r;
+        double bMaxZ = (st.z + highHalf) + across + r;
         if (!(bMinX <= maxX && bMaxX >= minX && bMinY <= maxY && bMaxY >= minY && bMinZ <= maxZ && bMaxZ >= minZ)) {
             return null; // cannot meet the box
         }
         EntitySizes.Size low = sizes.size(type, st.pose, st.baby, st.scaleLow, st.data0, st.data1, Math.min(st.anim, st.animO));
         EntitySizes.Size size = low != null && low.equals(high) ? low : null;
-        if (r != 0 || size == null || !st.tickedKnown || collidesOrPushesItself(type)) {
-            throw new NotKnown(collidesOrPushesItself(type) ? type + ", which collides" : r != 0 ? type + " whose position is not known exactly"
+        if (r != 0 || size == null || !st.tickedKnown || collidesOrPushesItself(type) && !boat) {
+            throw new NotKnown(collidesOrPushesItself(type) && !boat ? type + ", which collides" : r != 0 ? type + " whose position is not known exactly"
                     : size == null ? type + " whose size is not known exactly" : type + " that may or may not have ticked");
         }
         float half = size.width() / 2.0F;
-        boolean meets = minX < (st.x + half) && maxX > (st.x - half) && minY < (st.y + size.height()) && maxY > st.y
-                && minZ < (st.z + half) && maxZ > (st.z - half);
+        boolean meets;
+        if (boat) {
+            // getEntities(boat, box.inflate(0.2F, -0.01F, 0.2F), pushableBy) meets the player's box (AABB.intersects), and
+            // AbstractBoat.push pushes an entity other than a boat only from no higher than its own bottom
+            meets = minX < (st.x + half) + BOAT_PUSH_ACROSS && maxX > (st.x - half) - BOAT_PUSH_ACROSS
+                    && minY < (st.y + size.height()) + BOAT_PUSH_UP && maxY > st.y - BOAT_PUSH_UP
+                    && minZ < (st.z + half) + BOAT_PUSH_ACROSS && maxZ > (st.z - half) - BOAT_PUSH_ACROSS && minY <= st.y;
+        } else {
+            meets = minX < (st.x + half) && maxX > (st.x - half) && minY < (st.y + size.height()) && maxY > st.y
+                    && minZ < (st.z + half) && maxZ > (st.z - half);
+        }
         if (!meets || !st.ticked || st.player && st.spectator == 1) {
             return null; // apart, not ticked, or a spectator (noPhysics)
         }

@@ -143,7 +143,7 @@ for c in "forceload add 32 -16 191 16" "gamerule random_tick_speed 0" "gamerule 
   "forceload add -158 -72 -121 -56" "forceload add -158 -100 -121 -73" "fill -147 -61 -67 -136 -61 -62 minecraft:lava" "fill -129 -61 -67 -126 -61 -62 minecraft:air" \
   "fill -129 -61 -67 -129 -61 -62 minecraft:lava" \
   "fill 76 -61 -40 87 -61 -28 minecraft:ice" "fill 88 -61 -40 100 -61 -28 minecraft:blue_ice" "fill 101 -60 -40 101 -59 -28 minecraft:stone" \
-  "fill 76 -61 -26 84 -61 -24 minecraft:slime_block" "fill 50 -57 38 52 -57 40 minecraft:stone" \
+  "fill 76 -61 -26 84 -61 -24 minecraft:slime_block" "fill 50 -57 38 52 -57 40 minecraft:stone" "fill 110 -61 -45 111 -61 -43 minecraft:air" \
   "execute in minecraft:the_nether run forceload add -16 -16 31 31" \
   "execute in minecraft:the_nether run fill -1 99 -1 21 108 21 minecraft:glass hollow" \
   "execute in minecraft:the_nether run fill 0 100 0 20 102 20 minecraft:glass" \
@@ -548,7 +548,7 @@ echo "item replace entity $NAME armor.feet with minecraft:air" > "$FIFO"; sleep 
 boat() { echo "kill @e[tag=wnb]" > "$FIFO"; echo "tp $NAME $1 -60 $2 -90 0" > "$FIFO"; sleep 1.0
   echo "summon minecraft:oak_boat $3 $4 $5 {Tags:[\"wnb\"],Rotation:[$6f,0f]$7}" > "$FIFO"; sleep 1.5
   echo "ride $NAME mount @e[tag=wnb,limit=1]" > "$FIFO"; sleep 1.0; }
-# The boat goes first: the player put down on its box would stand on a solid entity, which the on-foot engine does not model.
+# The boat goes first: the player put down on its box would stand on a solid entity the client may still be moving.
 unboat() { echo "kill @e[tag=wnb]" > "$FIFO"; sleep 1.0; }
 fall() { echo "data merge entity @e[tag=wnb,limit=1] {NoGravity:0b}" > "$FIFO"; }
 paddle() { run_course "$@"; }
@@ -561,6 +561,19 @@ boat 74.5 -36.5 80.5 -60 -38.5 -60 ""; paddle w/2.0 w,d/1.0 -/0.5; unboat
 boat 74.5 -34.5 82.5 -55 -34.5 -90 ",NoGravity:1b"; paddle -/0.3; fall; paddle -/1.5 w/1.0 -/0.3; unboat
 boat 74.5 -22.5 80.5 -55 -25.0 -90 ",NoGravity:1b"; paddle -/0.3; fall; paddle -/2.5 w/0.8 -/0.3; unboat
 boat 44.5 -44.5 45.5 -60 -42.5 -90 ""; paddle w/1.5 a/0.5 -/0.5; unboat
+# A boat as a solid entity on foot (z -44): sunk in a pit one deep (x 110..111, z -45..-43) that it nearly fills (no gap a
+# player fits in), its top 0.4375 under the grass. The player walks east over it: drops onto its top, crosses it and steps
+# up onto the grass; stops on it and jumps there; sneaks over the pit's edge (the back-off finds the boat within a step
+# below) and across; walks back west from the grass beyond. Its feet stay above the boat's bottom, so neither pushes the
+# other (AbstractBoat.push: only an entity no higher than its bottom) and the boat stays put. The truth agent records the
+# client's solid entities near the player; the movement engine and the tracker collide with the boat's box.
+solid() { echo "kill @e[tag=wnb]" > "$FIFO"; echo "tp $NAME $1 -60 -44.0 $2 0" > "$FIFO"; sleep 1.0
+  echo "summon minecraft:oak_boat 111.0 -61 -44.0 {Tags:[\"wnb\"],Rotation:[-90f,0f]}" > "$FIFO"; sleep 1.5; shift 2; run_course "$@"; sleep 0.5; }
+solid 108.5 -90 w/2.0 -/0.5
+solid 108.5 -90 w/0.6 -/0.5 space/0.3 -/1.0 w/1.0 -/0.5
+solid 108.5 -90 Shift_L,w/3.5 Shift_L/0.3 -/0.5
+solid 114.5 90 w/2.0 -/0.5
+unboat
 # Nautiluses, in the boats' pool after them and on the grass south of it (z -24.5): a nautilus is tame (its owner the
 # player: its saddle counts only then), saddled and NoAI (it stays where it is put), the player put on it from the grass
 # with a pitch the leg sets (no mouse motion in the course). It swims where its rider looks (up looking up, out of the

@@ -54,6 +54,8 @@ public final class Recorder {
     // gliding: the shared flag, and whether an equipped item can glide (the item part of LivingEntity.canGlide)
     private static Method isFallFlying, getItemBySlot, canGlideUsing;
     private static Method level, getWorldBorder, borderMinX, borderMinZ, borderMaxX, borderMaxZ;
+    private static Method getEntities, getBoundingBox, inflateBox, canCollideWith;
+    private static Field boxMinX, boxMinY, boxMinZ, boxMaxX, boxMaxY, boxMaxZ;
     private static Field isInPowderSnow;
     // a riptide's spin attack: the client's own count (startAutoSpinAttack) and the server's living flag 4 (its pose)
     private static Field autoSpinAttackTicks;
@@ -464,6 +466,9 @@ public final class Recorder {
                 line.append(i == 0 ? "\"" : ",\"").append(Long.toHexString(Double.doubleToRawLongBits((Double) bounds[i].invoke(worldBorder)))).append('"');
             }
             line.append(']');
+            if ("pre".equals(hook)) {
+                solids(line, player);
+            }
             // TagKey.toString: "TagKey[minecraft:fluid / minecraft:water]"
             bool(line, "eyeInWater", String.valueOf(fluidOnEyes.get(player)).contains(" / minecraft:water]"));
             bool(line, "wasUnderwater", wasUnderwater.getBoolean(player));
@@ -610,6 +615,21 @@ public final class Recorder {
         feet.setAccessible(true);
         feetSlot = feet.get(null);
         level = method(loader, entity, "level()");
+        String aabb = "net.minecraft.world.phys.AABB";
+        Class<?> entityClass = Class.forName(mappings.get(entity).obf(), false, loader);
+        Class<?> aabbClass = Class.forName(mappings.get(aabb).obf(), false, loader);
+        getEntities = method(loader, "net.minecraft.world.level.Level",
+                "getEntities(net.minecraft.world.entity.Entity,net.minecraft.world.phys.AABB,java.util.function.Predicate)", entityClass, aabbClass,
+                java.util.function.Predicate.class);
+        getBoundingBox = method(loader, entity, "getBoundingBox()");
+        inflateBox = method(loader, aabb, "inflate(double)", double.class);
+        canCollideWith = method(loader, entity, "canCollideWith(net.minecraft.world.entity.Entity)", entityClass);
+        boxMinX = field(loader, aabb, "minX");
+        boxMinY = field(loader, aabb, "minY");
+        boxMinZ = field(loader, aabb, "minZ");
+        boxMaxX = field(loader, aabb, "maxX");
+        boxMaxY = field(loader, aabb, "maxY");
+        boxMaxZ = field(loader, aabb, "maxZ");
         getWorldBorder = method(loader, "net.minecraft.client.multiplayer.ClientLevel", "getWorldBorder()"); // declared there, not in Level
         String border = "net.minecraft.world.level.border.WorldBorder";
         borderMinX = method(loader, border, "getMinX()");
@@ -726,6 +746,31 @@ public final class Recorder {
             first = false;
         }
         line.append('}');
+    }
+
+    /**
+     * {@code "solids":[[minX,minY,minZ,maxX,maxY,maxZ],...]}: the box of every entity within 3 blocks of the player's box
+     * that it collides with ({@code Entity.canCollideWith}: what {@code getEntityCollisions} keeps), as the tick starts.
+     */
+    private static void solids(StringBuilder line, Object player) throws ReflectiveOperationException {
+        Object near = inflateBox.invoke(getBoundingBox.invoke(player), 3.0);
+        java.util.function.Predicate<Object> any = e -> true;
+        line.append(",\"solids\":[");
+        boolean first = true;
+        for (Object e : (java.util.List<?>) getEntities.invoke(level.invoke(player), player, near, any)) {
+            if (!(Boolean) canCollideWith.invoke(player, e)) {
+                continue;
+            }
+            Object b = getBoundingBox.invoke(e);
+            line.append(first ? "[" : ",[");
+            Field[] bounds = {boxMinX, boxMinY, boxMinZ, boxMaxX, boxMaxY, boxMaxZ};
+            for (int i = 0; i < bounds.length; i++) {
+                line.append(i == 0 ? "\"" : ",\"").append(Long.toHexString(Double.doubleToRawLongBits(bounds[i].getDouble(b)))).append('"');
+            }
+            line.append(']');
+            first = false;
+        }
+        line.append(']');
     }
 
     private static void vec(StringBuilder line, String name, Object vec) throws IllegalAccessException {

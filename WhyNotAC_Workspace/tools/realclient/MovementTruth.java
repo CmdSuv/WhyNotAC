@@ -164,7 +164,7 @@ public class MovementTruth {
         System.out.println(Json.write(result));
         boolean clean = Long.valueOf(0).equals(result.get("mismatched")) && ((Number) result.get("matched")).longValue() > 0
                 && ((Number) result.get("gliding")).longValue() > 0 && ((Number) result.get("nearBorder")).longValue() > 0
-                && ((Number) result.get("inPowderSnow")).longValue() > 0 && comparison.boatsClean() && comparison.horsesClean()
+                && ((Number) result.get("inPowderSnow")).longValue() > 0 && comparison.boatsClean() && comparison.horsesClean() && comparison.solidsClean()
                 && Long.valueOf(0).equals(tracker.get("unexplained")) && Long.valueOf(0).equals(tracker.get("truthMissing"))
                 && ((Number) tracker.get("truthFound")).longValue() > 0 && ((Number) tracker.get("pushesFollowed")).longValue() > 0
                 && ((Number) tracker.get("rocketBoosts")).longValue() > 0
@@ -701,6 +701,15 @@ public class MovementTruth {
         private boolean firstLoaded = true;
         long matched;
         long mismatched;
+        /** Ticks near the last boat ticked, compared with its box as the one solid entity ({@code OnFoot.Conditions.solids}). */
+        long nearBoatMatched;
+        long nearBoatMismatched;
+        private List<Box> solids = List.of();
+        /** The agent records the solid entities near the player ({@code "solids"} before each tick). */
+        boolean solidsRecorded;
+        /** Ticks with a solid entity near the player, and those of them whose move it changed. */
+        long solidTicks;
+        long solidsMattered;
         long effectTicks;
         long useTicks;
         long glideTicks;
@@ -759,6 +768,11 @@ public class MovementTruth {
                     && camelSprinting > 0 && camelDashed > 0 && camelCooling > 0 && camelDashingCleared > 0;
         }
 
+        /** Truth files that record the solid entities near the player: some tick where one changed the move. */
+        boolean solidsClean() {
+            return !solidsRecorded || solidsMattered > 0;
+        }
+
         boolean boatsClean() {
             return boatMatched > 0 && boatMismatched == 0 && boatLandings > 0
                     && java.util.stream.Stream.of("IN_WATER", "UNDER_WATER", "ON_LAND", "IN_AIR").allMatch(st -> boatStatuses.getOrDefault(st, 0L) > 0);
@@ -787,6 +801,7 @@ public class MovementTruth {
                 boolean sentHere = sent.get(next);
                 next++;
                 Colliders.World world = sentHere ? sending : before;
+                solidsRecorded |= tick[0].containsKey("solids");
                 for (Map<String, Object>[] boat : boats.get(next - 1)) {
                     if ("horsePre".equals(boat[0].get("hook"))) {
                         compareHorse(boat[0], boat[1], tick[0], world);
@@ -797,9 +812,13 @@ public class MovementTruth {
                 if (riding.get(next - 1)) {
                     ridingTicks++;
                     lastPost = null;
-                } else if (nearLastBoat(tick[0])) {
-                    unknown.merge("near the boat it just left, which the client still holds (a solid entity)", 1L, Long::sum);
-                    lastPost = null;
+                } else if (!tick[0].containsKey("solids") && nearLastBoat(tick[0])) {
+                    solids = List.of(lastBoat);
+                    try {
+                        compare(tick[0], tick[1], world);
+                    } finally {
+                        solids = List.of();
+                    }
                 } else {
                     compare(tick[0], tick[1], world);
                 }
@@ -860,8 +879,10 @@ public class MovementTruth {
                 if (spinFlag) {
                     spinPoseTicks++;
                 }
+                // the client's own solid entities near the player as the tick began (older truth files: the last boat's estimate)
+                List<Box> recorded = recordedSolids(pre);
                 OnFoot.Conditions conditions = new OnFoot.Conditions(true, OnFoot.DEFAULT_SPRINT_WINDOW, autoJump, speedAfter, effects, use, glider,
-                        CLIENT_COSINE, border, boots).withSpinAttack(spinFlag);
+                        CLIENT_COSINE, border, boots).withSpinAttack(spinFlag).withSolids(recorded != null ? recorded : solids);
                 PlayerState predicted = OnFoot.tick(before, keys((String) post.get("keys")), world, conditions);
                 if (before.spinAttackTicks() == OnFoot.SPIN_ATTACK_TICKS && previous != null
                         && ((Number) previous.get("tickCount")).longValue() + 1 == ((Number) pre.get("tickCount")).longValue()) {
@@ -887,7 +908,25 @@ public class MovementTruth {
                     }
                 }
                 List<String> differences = differences(predicted, expected);
-                if (differences.isEmpty()) {
+                if (recorded != null && !recorded.isEmpty()) {
+                    solidTicks++;
+                    PlayerState without = OnFoot.tick(before, keys((String) post.get("keys")), world, conditions.withSolids(List.of()));
+                    if (!differences(without, predicted).isEmpty()) {
+                        solidsMattered++;
+                    }
+                }
+                if (recorded == null && !solids.isEmpty()) {
+                    // where the client may still interpolate the boat it left: its own count, the box an estimate
+                    if (differences.isEmpty()) {
+                        nearBoatMatched++;
+                    } else {
+                        nearBoatMismatched++;
+                        if (examples.size() < 12) {
+                            examples.add("near the boat at tick " + pre.get("tickCount") + " keys " + post.get("keys") + ": "
+                                    + String.join("; ", differences));
+                        }
+                    }
+                } else if (differences.isEmpty()) {
                     matched++;
                 } else {
                     mismatched++;
@@ -907,8 +946,9 @@ public class MovementTruth {
         private Box lastBoat;
 
         /**
-         * The player's feet are on the top of the last boat ticked (inside its footprint, within a step of its top): the
-         * client's player collides with that entity, a solid one the on-foot engine does not model.
+         * Older truth files (no {@code "solids"}): the player is near the last boat ticked, a solid entity the client may still
+         * hold there; those ticks are compared with its box as an estimate ({@code nearBoat}), the client having moved it
+         * since in some.
          */
         @SuppressWarnings("unchecked")
         /**
@@ -1283,6 +1323,8 @@ public class MovementTruth {
             out.put("compared", (long) next);
             out.put("matched", matched);
             out.put("mismatched", mismatched);
+            out.put("nearBoat", Map.of("matched", nearBoatMatched, "mismatched", nearBoatMismatched));
+            out.put("solids", Map.of("recorded", solidsRecorded, "ticks", solidTicks, "mattered", solidsMattered));
             out.put("withEffects", effectTicks);
             out.put("usingItem", useTicks);
             out.put("gliding", glideTicks);
@@ -1616,6 +1658,21 @@ public class MovementTruth {
     private static Vec3d vec(Object o) {
         List<Object> v = (List<Object>) o;
         return new Vec3d(f64(v.get(0)), f64(v.get(1)), f64(v.get(2)));
+    }
+
+    /** The boxes the agent recorded ({@code "solids"}), or null where it did not (older truth files). */
+    @SuppressWarnings("unchecked")
+    private static List<Box> recordedSolids(Map<String, Object> pre) {
+        Object list = pre.get("solids");
+        if (list == null) {
+            return null;
+        }
+        List<Box> out = new ArrayList<>();
+        for (Object o : (List<Object>) list) {
+            List<Object> b = (List<Object>) o;
+            out.add(new Box(f64(b.get(0)), f64(b.get(1)), f64(b.get(2)), f64(b.get(3)), f64(b.get(4)), f64(b.get(5))));
+        }
+        return out;
     }
 
     private static double f64(Object hex) {

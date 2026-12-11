@@ -147,13 +147,66 @@ class ClientPushersTest {
         assertNull(pushers(false));
     }
 
+    /** {@link ClientEntities#solids} around the player's box. */
+    private List<ClientEntities.Solid> solids() {
+        return entities.solids(SELF, BOX[0] - 1.5, BOX[1] - 1.5, BOX[2] - 1.5, BOX[3] + 1.5, BOX[4] + 1.5, BOX[5] + 1.5, 64.0);
+    }
+
+    /**
+     * A boat ({@code AbstractBoat.tick}) pushes the player where its box grown by 0.2F across and shrunk by 0.01F up and
+     * down meets the player's, from no higher than its bottom ({@code AbstractBoat.push}); it ticks after the player (added
+     * after it). Still a collider, but solid where its box is known through the tick.
+     */
     @Test
-    void aBoatThatMayMeetThePlayerIsACollider() {
-        out(add(5, "minecraft:oak_boat", 0.9, 64.0, 0.5));
+    void aBoatWhosePushBoxMeetsThePlayersBoxPushesItAndIsSolid() {
+        out(add(5, "minecraft:oak_boat", 1.6, 64.0, 0.5)); // its box from 0.9125 across, its push box from 0.7125
+        sync();
+        tick();
+        assertEquals(List.of(new ClientEntities.Pusher(5, 1.6, 0.5, new UUID(0, 5).toString())), pushers(false));
+        assertEquals(List.of(), pushers(true));
+        assertTrue(entities.mayHaveColliderNear(SELF, BOX[0] - 1.5, BOX[1] - 1.5, BOX[2] - 1.5, BOX[3] + 1.5, BOX[4] + 1.5, BOX[5] + 1.5, 64.0));
+        float half = 1.375F / 2.0F;
+        assertEquals(List.of(new ClientEntities.Solid(5, new Vec3d(1.6, 64.0, 0.5), new EntitySizes.Box(1.6 - half, 64.0, 0.5 - half, 1.6 + half,
+                64.0 + 0.5625F, 0.5 + half))), solids());
+    }
+
+    @Test
+    void aBoatPushesNoPlayerAboveItsBottomNorOneOutsideItsPushBox() {
+        out(add(5, "minecraft:oak_boat", 1.6, 63.6, 0.5)); // its push box up to 64.1525: it meets the player's, whose feet are above 63.6
+        out(add(6, "minecraft:oak_boat", 0.5, 64.0, -0.7)); // its push box to 0.1875: short of the player's by 0.0125
+        sync();
+        tick();
+        assertEquals(List.of(), pushers(false));
+        assertEquals(2, solids().size());
+    }
+
+    @Test
+    void aMinecartThatMayMeetThePlayerIsACollider() {
+        out(add(5, "minecraft:minecart", 0.9, 64.0, 0.5));
         sync();
         tick();
         assertNull(pushers(false));
+        assertNull(solids());
         assertTrue(entities.mayHaveColliderNear(SELF, BOX[0] - 1.5, BOX[1] - 1.5, BOX[2] - 1.5, BOX[3] + 1.5, BOX[4] + 1.5, BOX[5] + 1.5, 64.0));
+    }
+
+    @Test
+    void aBoatTheClientMayOrMayNotHoldIsNotSolid() {
+        out(add(5, "minecraft:oak_boat", 1.6, 64.0, 0.5));
+        ping(); // not answered: the client may not have processed the boat yet
+        tick();
+        assertNull(solids());
+    }
+
+    @Test
+    void aBoatMovingInItsTickIsNotSolid() {
+        out(add(5, "minecraft:oak_boat", 1.6, 64.0, 0.5));
+        sync();
+        tick();
+        out(new ClientboundPacket.EntityPositionSync(5, new Vec3d(1.7, 64.0, 0.5), Vec3d.ZERO, 0.0F, 0.0F, true));
+        sync();
+        tick(); // the interpolation's first step moves it
+        assertNull(solids());
     }
 
     @Test

@@ -138,6 +138,14 @@ class MovementCheckTest {
      * {x, y, z, width, height} for another living entity that stands still so (a horse before its mount).
      */
     private final List<double[]> villagers = new ArrayList<>();
+    /**
+     * Boats the player walks among ({x, y, z}; added after it, they tick after it): solid to the player
+     * ({@code OnFoot.Conditions.solids}) unless {@code clientIgnoresBoats}, and each pushes it in its tick where the player's
+     * box meets its own grown by 0.2F across and shrunk by 0.01F up and down, from no higher than its bottom.
+     */
+    private final List<double[]> boats = new ArrayList<>();
+    private boolean clientIgnoresBoats;
+    private int boatPushes;
     /** Firework rockets attached to the player, as the client holds them (added after it: they tick after it). */
     private int rockets;
     /**
@@ -294,7 +302,8 @@ class MovementCheckTest {
         keybinds.clear();
         PlayerState pre = rotate(player, yRot, xRot);
         OnFoot.Step step = OnFoot.step(pre, keys, GROUND, new OnFoot.Conditions(true, OnFoot.DEFAULT_SPRINT_WINDOW, firstTick, speed, effects, use,
-                elytra, platform, border, leatherBoots).withRiptide(riptide).withSpinAttack(spinAttack));
+                elytra, platform, border, leatherBoots).withRiptide(riptide).withSpinAttack(spinAttack).withSolids(clientIgnoresBoats ? List.of()
+                : boats.stream().map(MovementCheckTest::boatBox).toList()));
         riptide = null;
         PlayerState post = step.state();
         firstTick = false;
@@ -336,6 +345,7 @@ class MovementCheckTest {
         sentOnGround = post.onGround();
         sentCollision = post.horizontalCollision();
         villagersPush();
+        boatsPush();
         rocketsBoost();
         borderStep();
         in(new ServerboundPacket.ClientTickEnd());
@@ -513,6 +523,56 @@ class MovementCheckTest {
         }
     }
 
+    /** An oak boat's box at (x, y, z): 1.375 by 0.5625 ({@code EntityType.OAK_BOAT}). */
+    private static Box boatBox(double[] b) {
+        float half = 1.375F / 2.0F;
+        return new Box(b[0] - half, b[1], b[2] - half, b[0] + half, b[1] + 0.5625F, b[2] + half);
+    }
+
+    /** An oak boat the server adds at (x, y, z), where it stays: the player walks among it. */
+    private void solidBoat(int id, double x, double y, double z) {
+        out(ClientboundPacket.AddEntity.received(id, new UUID(5, id), "minecraft:oak_boat", x, y, z, Vec3d.ZERO, (byte) 0, (byte) 0, (byte) 0, 0));
+        sync();
+        boats.add(new double[] {x, y, z});
+    }
+
+    /**
+     * The boats' ticks after the player's ({@code AbstractBoat.tick}): {@code getEntities(boat, box.inflate(0.2F, -0.01F, 0.2F))}
+     * finds the player, and {@code AbstractBoat.push} pushes it from no higher than the boat's bottom
+     * ({@code Entity.push(Entity)}, the boat the one pushing).
+     */
+    private void boatsPush() {
+        if (ignorePushes) {
+            return;
+        }
+        for (double[] v : boats) {
+            Box z = boatBox(v).inflate(0.2F, -0.01F, 0.2F);
+            Box b = player.box();
+            if (!b.intersects(z.minX(), z.minY(), z.minZ(), z.maxX(), z.maxY(), z.maxZ()) || !(b.minY() <= v[1])) {
+                continue;
+            }
+            double d = player.x() - v[0];
+            double e = player.z() - v[2];
+            double f = Math.max(Math.abs(d), Math.abs(e));
+            if (f >= 0.01F) {
+                f = Math.sqrt(f);
+                d /= f;
+                e /= f;
+                double g = 1.0 / f;
+                if (g > 1.0) {
+                    g = 1.0;
+                }
+                d *= g;
+                e *= g;
+                d *= 0.05F;
+                e *= 0.05F;
+                Vec3d m = player.deltaMovement();
+                player = withDelta(player, new Vec3d(m.x() + d, m.y() + 0.0, m.z() + e));
+                boatPushes++;
+            }
+        }
+    }
+
     /**
      * {@code FireworkRocketEntity.tick} for each rocket attached to the player, after its tick: a gliding player is
      * boosted toward its look ({@code getLookAngle}).
@@ -684,11 +744,15 @@ class MovementCheckTest {
     private BoatState boat;
     private Boat.Input boatInput = Boat.Input.NONE;
 
-    /** An oak boat put on the stone at (x, 64, z), its ground flag set by a sync; the player ticks a few times on foot. */
+    /**
+     * An oak boat put on the stone at (x, 64, z), its ground flag set by a sync; the player ticks a few times on foot, among
+     * it ({@link #boats}) until it mounts.
+     */
     private void boatOnGround(double x, double z) throws Colliders.Unknown {
         out(ClientboundPacket.AddEntity.received(BOAT, new UUID(4, 4), "minecraft:oak_boat", x, 64.0, z, Vec3d.ZERO, (byte) 0, (byte) 0, (byte) 0, 0));
         out(new ClientboundPacket.EntityPositionSync(BOAT, new Vec3d(x, 64.0, z), Vec3d.ZERO, 0.0F, 0.0F, true));
         sync();
+        boats.add(new double[] {x, 64.0, z});
         ticks(4, NONE, 30.0F);
     }
 
@@ -696,6 +760,7 @@ class MovementCheckTest {
     private void mount(double x, double z) throws Colliders.Unknown {
         out(new ClientboundPacket.SetPassengers(BOAT, new int[] {SELF}));
         sync();
+        boats.clear(); // ridden: not one the player walks among (isPassengerOfSameVehicle), and it moves
         boat = new BoatState(x, 64.0, z, Vec3d.ZERO, 0.0F, 0.0F, 0.0F, Boat.status(x, 64.0, z, GROUND), 0.0, 0.0, true, false, false, false,
                 Boat.supportingBlock(x, 64.0, z, GROUND), false, Vec3d.ZERO);
     }
@@ -4753,5 +4818,106 @@ class MovementCheckTest {
                 String.valueOf(ticks.subList(walkStart, ticks.size())));
         assertEquals(0, count(MovementTracker.Outcome.UNEXPLAINED), String.valueOf(ticks));
         assertEquals(List.of(), evidence);
+    }
+
+    // --- boats as solid entities on foot ---
+
+    private static final PlayerState.Keys SNEAK_FORWARD = new PlayerState.Keys(true, false, false, false, false, true, false);
+
+    /** A pit one deep at x 2..3 (z 0) and a boat sunk in it at (3.0, 63, 0.5): its top 0.4375 under the stone's. */
+    private void sunkBoat() {
+        place(2, 63, 0, AIR);
+        place(3, 63, 0, AIR);
+        solidBoat(41, 3.0, 63.0, 0.5);
+    }
+
+    /** East over the sunk boat with these keys: the lowest the player got, every tick of the walk followed. */
+    private double walkOverSunkBoat(PlayerState.Keys keys, int count) throws Colliders.Unknown {
+        sunkBoat();
+        ticks(5, NONE, -90.0F);
+        int start = ticks.size();
+        double lowest = Double.MAX_VALUE;
+        for (int i = 0; i < count; i++) {
+            tick(keys, -90.0F, 0.0F, Vec3d.ZERO);
+            lowest = Math.min(lowest, player.y());
+        }
+        List<MovementTracker.Tick> walk = ticks.subList(start, ticks.size());
+        assertTrue(walk.stream().allMatch(t -> t.outcome() == MovementTracker.Outcome.EXPLAINED), String.valueOf(walk));
+        assertEquals(List.of(), evidence);
+        assertEquals(64.0, player.y(), String.valueOf(player)); // up on the stone beyond the pit
+        assertTrue(player.x() > 4.3, String.valueOf(player));
+        return lowest;
+    }
+
+    @Test
+    void aPlayerWalkingOverASunkBoatLandsOnItsTopAndIsFollowed() throws Exception {
+        assertEquals(63.5625, walkOverSunkBoat(FORWARD, 30));
+    }
+
+    @Test
+    void aPlayerSneakingOffAnEdgeOntoASunkBoatIsFollowed() throws Exception {
+        // Player.maybeBackOffFromEdge: the boat's top within a step below holds the player (noCollision reads entities)
+        assertEquals(63.5625, walkOverSunkBoat(SNEAK_FORWARD, 90));
+    }
+
+    @Test
+    void aClientWalkingThroughASunkBoatIsAFinding() throws Exception {
+        sunkBoat();
+        clientIgnoresBoats = true;
+        ticks(5, NONE, -90.0F);
+        ticks(30, FORWARD, -90.0F);
+        assertEquals(63.0, player.y(), String.valueOf(player)); // in the pit, through the boat
+        assertFalse(evidence.isEmpty());
+    }
+
+    /** A boat put on the stone beside the player, its push box meeting the player's; ten ticks standing there. */
+    private void besideABoat() throws Colliders.Unknown {
+        ticks(5, NONE, 30.0F);
+        solidBoat(41, 1.6, 64.0, 0.5); // its box from 0.9125 across, its push box from 0.7125: the player's to 0.8
+        ticks(10, NONE, 30.0F);
+    }
+
+    @Test
+    void aBoatBesideThePlayerPushesItAwayAndIsFollowed() throws Exception {
+        int start = ticks.size() + 5;
+        besideABoat();
+        List<MovementTracker.Tick> stand = ticks.subList(start, ticks.size());
+        assertTrue(stand.stream().allMatch(t -> t.outcome() == MovementTracker.Outcome.EXPLAINED), String.valueOf(stand));
+        assertEquals(List.of(), evidence);
+        assertTrue(boatPushes > 0);
+        assertTrue(player.x() < 0.5, String.valueOf(player));
+    }
+
+    @Test
+    void aClientNotPushedByABoatBesideItIsAFinding() throws Exception {
+        ignorePushes = true;
+        besideABoat();
+        assertFalse(evidence.isEmpty());
+    }
+
+    @Test
+    void aBoatPushesThePlayerOnlyFromNoHigherThanItsBottom() throws Exception {
+        // east: up onto a slab beside a boat on the stone (its push box met, the feet above its bottom: no push), up onto the
+        // boat, across, down onto the stone past it
+        int bottomSlab = STATES.stateOf("minecraft:stone_slab", "type=bottom,waterlogged=false");
+        place(2, 64, 0, bottomSlab);
+        solidBoat(41, 3.5, 64.0, 0.5);
+        ticks(5, NONE, -90.0F);
+        int start = ticks.size();
+        double highest = 0.0;
+        boolean pushedOnSlab = false;
+        for (int i = 0; i < 30; i++) {
+            int pushes = boatPushes;
+            tick(FORWARD, -90.0F, 0.0F, Vec3d.ZERO);
+            highest = Math.max(highest, player.y());
+            pushedOnSlab |= boatPushes > pushes && player.y() == 64.5;
+        }
+        ticks(10, NONE, -90.0F);
+        List<MovementTracker.Tick> walk = ticks.subList(start, ticks.size());
+        assertTrue(walk.stream().allMatch(t -> t.outcome() == MovementTracker.Outcome.EXPLAINED), String.valueOf(walk));
+        assertEquals(List.of(), evidence);
+        assertEquals(64.5625, highest);
+        assertFalse(pushedOnSlab);
+        assertTrue(player.x() > 4.5 && player.y() == 64.0, String.valueOf(player));
     }
 }

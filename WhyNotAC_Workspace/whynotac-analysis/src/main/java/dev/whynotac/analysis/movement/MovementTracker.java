@@ -22,6 +22,7 @@ import dev.whynotac.world.ClientEntities;
 import dev.whynotac.world.ClientInventory;
 import dev.whynotac.world.ClientTeams;
 import dev.whynotac.world.ClientWorld;
+import dev.whynotac.world.EntitySizes;
 import dev.whynotac.world.ItemPrototypes;
 import dev.whynotac.world.Shape;
 import java.util.ArrayDeque;
@@ -2197,7 +2198,7 @@ public final class MovementTracker {
         }
         try {
             step = OnFoot.step(start, keys, view, new OnFoot.Conditions(self.foodAllowsSprint(), window, autoJump, begin.speed(), self.effects(),
-                    use, glider, cosine, border, leatherBoots).withRiptide(begin.riptide()).withSpinAttack(self.spinAttack()));
+                    use, glider, cosine, border, leatherBoots).withRiptide(begin.riptide()).withSpinAttack(self.spinAttack()).withSolids(view.solids));
         } catch (Colliders.Unknown e) {
             throw new Lose(e.getMessage());
         }
@@ -4228,6 +4229,11 @@ public final class MovementTracker {
         private final ClientWorld world;
         private final ClientEntities entities;
         private final int self;
+        /**
+         * The boxes of the entities the player collides with in the tick ({@code OnFoot.Conditions.solids}): those
+         * {@link #checkSurroundings} found near every start, none before it ran.
+         */
+        List<Box> solids = List.of();
 
         View(ClientWorld world, ClientEntities entities, int self) {
             this.world = world;
@@ -4264,8 +4270,10 @@ public final class MovementTracker {
         }
 
         /**
-         * No entity that collides (or pushes otherwise than living entities in their tick, which {@link #pushed} follows), no
-         * piston, the world border far, around everywhere the player may be this tick.
+         * No entity that collides (or pushes otherwise than living entities and boats in their tick, which {@link #pushed}
+         * follows) but boats whose boxes are known through the whole tick ({@link ClientEntities#solids}, each in a chunk the
+         * client certainly holds: whether {@code getEntities} reads the entities of one it may not hold is not followed), no
+         * piston, the world border far, around everywhere the player may be this tick. The boats' boxes are {@link #solids}.
          */
         void checkSurroundings(List<Hypothesis> starts) throws Lose {
             double minX = Double.POSITIVE_INFINITY;
@@ -4296,7 +4304,21 @@ public final class MovementTracker {
             if (minX == Double.POSITIVE_INFINITY) {
                 return;
             }
-            check(minX, minY, minZ, maxX, maxY, maxZ, false);
+            List<ClientEntities.Solid> found = entities.solids(self, minX - ENTITY_MARGIN, minY - ENTITY_MARGIN, minZ - ENTITY_MARGIN,
+                    maxX + ENTITY_MARGIN, maxY + ENTITY_MARGIN, maxZ + ENTITY_MARGIN, UNKNOWN_ENTITY_RADIUS);
+            if (found == null) {
+                throw new Lose("an entity that may collide with the player is near: " + entities.whyNotKnown());
+            }
+            List<Box> boxes = new ArrayList<>(found.size());
+            for (ClientEntities.Solid solid : found) {
+                if (!isLoaded((int) Math.floor(solid.position().x()) >> 4, (int) Math.floor(solid.position().z()) >> 4)) {
+                    throw new Lose("an entity that may collide with the player is near, in a chunk the client may not hold");
+                }
+                EntitySizes.Box b = solid.box();
+                boxes.add(new Box(b.minX(), b.minY(), b.minZ(), b.maxX(), b.maxY(), b.maxZ()));
+            }
+            movers(minX, minY, minZ, maxX, maxY, maxZ);
+            solids = List.copyOf(boxes);
         }
 
         /**
@@ -4321,6 +4343,11 @@ public final class MovementTracker {
                     maxY + ENTITY_MARGIN, maxZ + ENTITY_MARGIN, UNKNOWN_ENTITY_RADIUS)) {
                 throw new Lose(living ? "an entity that may push the player is near" : "an entity that may collide with the player is near");
             }
+            movers(minX, minY, minZ, maxX, maxY, maxZ);
+        }
+
+        /** No piston or shulker box that may move the player around the box. */
+        private void movers(double minX, double minY, double minZ, double maxX, double maxY, double maxZ) throws Lose {
             if (world.mayMoveEntitiesIn((int) Math.floor(minX) - MOVER_MARGIN, (int) Math.floor(minY) - MOVER_MARGIN, (int) Math.floor(minZ) - MOVER_MARGIN,
                     (int) Math.floor(maxX) + MOVER_MARGIN, (int) Math.floor(maxY) + MOVER_MARGIN, (int) Math.floor(maxZ) + MOVER_MARGIN,
                     Long.MIN_VALUE + 1)) {
