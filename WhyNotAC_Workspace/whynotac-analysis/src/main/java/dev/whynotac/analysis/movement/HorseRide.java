@@ -134,6 +134,8 @@ final class HorseRide {
     boolean jumpKnown;
     /** Why the ride is not followed (until it ends), or null. */
     String unclaimed;
+    /** The server's {@code MoveVehicle}s the client processed since its last tick that left the horse where it was: each answered at once. */
+    int answersDue;
 
     private HorseRide(int vehicle, long since) {
         this.vehicle = vehicle;
@@ -151,6 +153,71 @@ final class HorseRide {
         if (unclaimed == null) {
             unclaimed = why;
             states = List.of();
+        }
+    }
+
+    /**
+     * The server's {@code MoveVehicle} the client processed before its next tick: {@code ClientPacketListener.handleMoveVehicle}
+     * snaps the horse to it (and ends its interpolation) where it is more than 1.0E-5 ({@code Vec3.distanceTo}) from where the
+     * horse is (its interpolation's target while it interpolates), and either way answers at once with
+     * {@code ServerboundMoveVehiclePacket.fromEntity}; the answer is due before the tick's own moves. The snap
+     * ({@code Entity.absSnapTo}) sets only its position (x and z kept within 3.0E7), its rotations ({@code absSnapRotationTo}:
+     * the yaw {@code % 360}, the pitch within 90 then {@code % 360}) and the old ones; its motion, ground, supporting block and
+     * the rest stay as they were.
+     */
+    void serverMove(Vec3d position, float yRot, float xRot) {
+        if (unclaimed != null) {
+            return;
+        }
+        if (!position.isFinite() || !Float.isFinite(yRot) || !Float.isFinite(xRot)) {
+            unclaim("the server moved the vehicle to a place or rotation not finite");
+            return;
+        }
+        List<HorseState> after = new ArrayList<>(states.size());
+        for (HorseState s : states) {
+            Vec3d at = s.interpolation() != null ? s.interpolation().target() : new Vec3d(s.x(), s.y(), s.z());
+            double dx = at.x() - position.x();
+            double dy = at.y() - position.y();
+            double dz = at.z() - position.z();
+            if (Math.sqrt(dx * dx + dy * dy + dz * dz) > 1.0E-5F) {
+                double x = position.x() < -3.0E7 ? -3.0E7 : Math.min(position.x(), 3.0E7);
+                double z = position.z() < -3.0E7 ? -3.0E7 : Math.min(position.z(), 3.0E7);
+                float pitch = xRot < -90.0F ? -90.0F : Math.min(xRot, 90.0F);
+                s = new HorseState(x, position.y(), z, s.deltaMovement(), yRot % 360.0F, pitch % 360.0F, s.onGround(), s.horizontalCollision(),
+                        s.verticalCollision(), s.verticalCollisionBelow(), s.fallDistance(), s.support(), s.onGroundNoBlocks(), s.stuckSpeedMultiplier(),
+                        s.inPowderSnow(), s.noJumpDelay(), s.jumpPendingScale(), s.allowStandSliding(), s.standing(), s.standCounter(), null,
+                        s.lavaHeight(), s.suffocating(), s.dashCooldown(), s.dashing());
+            }
+            after.add(s);
+        }
+        states = List.copyOf(new LinkedHashSet<>(after));
+        answersDue++;
+    }
+
+    /**
+     * The answer {@code handleMoveVehicle} sent: {@code ServerboundMoveVehiclePacket.fromEntity} of the horse as it is (its
+     * interpolation's target and rotations while it interpolates). The states it is not of are dropped; of none ends the claim.
+     */
+    void answered(ServerboundPacket.MoveVehicle move) {
+        if (unclaimed != null) {
+            return;
+        }
+        List<HorseState> of = new ArrayList<>();
+        for (HorseState s : states) {
+            BoatState.Interpolation left = s.interpolation();
+            Vec3d at = left != null ? left.target() : new Vec3d(s.x(), s.y(), s.z());
+            float yaw = left != null ? left.targetYRot() : s.yRot();
+            float pitch = left != null ? left.targetXRot() : s.xRot();
+            Vec3d p = move.position();
+            if (Double.compare(at.x(), p.x()) == 0 && Double.compare(at.y(), p.y()) == 0 && Double.compare(at.z(), p.z()) == 0
+                    && Float.compare(yaw, move.yaw()) == 0 && Float.compare(pitch, move.pitch()) == 0 && s.onGround() == move.onGround()) {
+                of.add(s);
+            }
+        }
+        if (of.isEmpty()) {
+            unclaim("an answer to the server's vehicle move not the horse as it is");
+        } else {
+            states = List.copyOf(of);
         }
     }
 

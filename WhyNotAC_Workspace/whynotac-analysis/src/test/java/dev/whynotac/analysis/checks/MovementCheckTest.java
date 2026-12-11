@@ -2460,6 +2460,102 @@ class MovementCheckTest {
         assertEquals(List.of(), evidence);
     }
 
+    /**
+     * The server's {@code MoveVehicle} to {@code to}: the client snaps the horse there when it is farther than 1.0E-5
+     * ({@code handleMoveVehicle}) and answers with {@code fromEntity} before the pong of the ping after it (unless
+     * {@code answer} is null: the answer it sends instead, or none).
+     */
+    private void serverMovesHorse(Vec3d to, float yRot, ServerboundPacket.MoveVehicle answer, boolean vanilla) throws Colliders.Unknown {
+        out(new ClientboundPacket.MoveVehicle(to, yRot, 0.0F));
+        if (Math.sqrt(Math.pow(horse.x() - to.x(), 2) + Math.pow(horse.y() - to.y(), 2) + Math.pow(horse.z() - to.z(), 2)) > 1.0E-5F) {
+            horse = new HorseState(to.x(), to.y(), to.z(), horse.deltaMovement(), yRot % 360.0F, 0.0F, horse.onGround(), horse.horizontalCollision(),
+                    horse.verticalCollision(), horse.verticalCollisionBelow(), horse.fallDistance(), horse.support(), horse.onGroundNoBlocks(),
+                    horse.stuckSpeedMultiplier(), horse.inPowderSnow(), horse.noJumpDelay(), horse.jumpPendingScale(), horse.allowStandSliding(),
+                    horse.standing(), horse.standCounter(), null, horse.lavaHeight(), horse.suffocating(), horse.dashCooldown(), horse.dashing());
+        }
+        int id = ping();
+        if (vanilla) {
+            in(new ServerboundPacket.MoveVehicle(new Vec3d(horse.x(), horse.y(), horse.z()), horse.yRot(), horse.xRot(), horse.onGround()));
+        } else if (answer != null) {
+            in(answer);
+        }
+        acknowledge(id);
+    }
+
+    @Test
+    void aServerVehicleMoveWhereTheHorseIsIsAnsweredAndTheRideFollowed() throws Exception {
+        ticks(5, NONE, 30.0F);
+        horseOnGround(6.5, 6.5);
+        mountHorse(6.5, 6.5);
+        for (int i = 0; i < 10; i++) {
+            horseRideTick(FORWARD, Vec3d.ZERO, -1);
+        }
+        serverMovesHorse(new Vec3d(horse.x(), horse.y(), horse.z()), horse.yRot(), null, true);
+        for (int i = 0; i < 10; i++) {
+            horseRideTick(FORWARD, Vec3d.ZERO, -1);
+        }
+        List<MovementTracker.Tick> rides = horseTicks();
+        assertEquals(20, rides.size(), String.valueOf(rides));
+        assertTrue(rides.stream().allMatch(t -> t.outcome() == MovementTracker.Outcome.EXPLAINED), String.valueOf(rides));
+        assertEquals(List.of(), evidence);
+        horseRideTick(FORWARD, new Vec3d(0.0, 0.5, 0.0), -1);
+        assertEquals(1, evidence.size(), String.valueOf(horseTicks()));
+        assertTrue(evidence.get(0).summary().startsWith("rode a horse as no vanilla client could"), evidence.get(0).summary());
+    }
+
+    @Test
+    void aServerVehicleMoveThatSnapsTheHorseBackIsFollowed() throws Exception {
+        ticks(5, NONE, 30.0F);
+        horseOnGround(6.5, 6.5);
+        mountHorse(6.5, 6.5);
+        for (int i = 0; i < 10; i++) {
+            horseRideTick(FORWARD, Vec3d.ZERO, -1);
+        }
+        Vec3d back = new Vec3d(6.5, 64.0, 6.5); // where it was mounted, its yaw turned a full turn and more (the client keeps it % 360)
+        assertTrue(horse.x() != back.x() || horse.z() != back.z(), "it moved: " + horse);
+        serverMovesHorse(back, 390.0F, null, true);
+        assertEquals(30.0F, horse.yRot());
+        for (int i = 0; i < 10; i++) {
+            horseRideTick(FORWARD, Vec3d.ZERO, -1);
+        }
+        List<MovementTracker.Tick> rides = horseTicks();
+        assertEquals(20, rides.size(), String.valueOf(rides));
+        assertTrue(rides.stream().allMatch(t -> t.outcome() == MovementTracker.Outcome.EXPLAINED), String.valueOf(rides));
+        assertEquals(List.of(), evidence);
+        horseRideTick(FORWARD, new Vec3d(0.0, 0.5, 0.0), -1);
+        assertEquals(1, evidence.size(), String.valueOf(horseTicks()));
+    }
+
+    @Test
+    void aServerVehicleMoveAnsweredWithAnotherPlaceEndsTheClaim() throws Exception {
+        ticks(5, NONE, 30.0F);
+        horseOnGround(6.5, 6.5);
+        mountHorse(6.5, 6.5);
+        for (int i = 0; i < 10; i++) {
+            horseRideTick(FORWARD, Vec3d.ZERO, -1);
+        }
+        Vec3d at = new Vec3d(horse.x(), horse.y(), horse.z());
+        serverMovesHorse(at, horse.yRot(), new ServerboundPacket.MoveVehicle(at.add(new Vec3d(0.5, 0.0, 0.0)), horse.yRot(), horse.xRot(),
+                horse.onGround()), false); // where the client did not put it
+        horseRideTick(FORWARD, Vec3d.ZERO, -1);
+        assertEquals("riding: an answer to the server's vehicle move not the horse as it is", horseTicks().getLast().reason());
+        assertEquals(List.of(), evidence);
+    }
+
+    @Test
+    void aServerVehicleMoveNotAnsweredBeforeTheTickEndsTheClaim() throws Exception {
+        ticks(5, NONE, 30.0F);
+        horseOnGround(6.5, 6.5);
+        mountHorse(6.5, 6.5);
+        for (int i = 0; i < 10; i++) {
+            horseRideTick(FORWARD, Vec3d.ZERO, -1);
+        }
+        serverMovesHorse(new Vec3d(horse.x(), horse.y(), horse.z()), horse.yRot(), null, false); // no answer
+        horseRideTick(FORWARD, Vec3d.ZERO, -1);
+        assertEquals("riding: no answer to the server's vehicle move before the tick's own moves", horseTicks().getLast().reason());
+        assertEquals(List.of(), evidence);
+    }
+
     @Test
     void aVehicleMoveWhileRidingNothingIsAFinding() throws Exception {
         ticks(10, FORWARD, 30.0F);

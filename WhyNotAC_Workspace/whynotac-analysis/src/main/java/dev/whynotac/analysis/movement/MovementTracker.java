@@ -838,6 +838,8 @@ public final class MovementTracker {
         /** The boat's {@code PaddleBoat} and the passenger's {@code MoveVehicle} ({@link BoatRide}). */
         final List<ServerboundPacket.PaddleBoat> paddles = new ArrayList<>(1);
         final List<ServerboundPacket.MoveVehicle> vehicleMoves = new ArrayList<>(1);
+        /** How many of {@link #vehicleMoves} came before the tick's first {@code MovePlayer}: answers {@code handleMoveVehicle} sent. */
+        int vehicleMovesBeforeMove;
         /** {@code handleKeybinds}' item actions in order: a {@link ServerboundPacket.UseItem} or {@link #RELEASE}. */
         final List<Object> itemActions = new ArrayList<>();
         /** Block-action sequences of {@link ServerboundPacket.UseItem} packets resolved in this tick. */
@@ -957,6 +959,9 @@ public final class MovementTracker {
                 case ServerboundPacket.MoveVehicle move -> {
                     t.unmodelled = "vehicle";
                     t.vehicleMoves.add(move);
+                    if (t.moves == 0) {
+                        t.vehicleMovesBeforeMove++;
+                    }
                 }
                 case ServerboundPacket.PaddleBoat paddle -> {
                     t.unmodelled = "vehicle";
@@ -1204,7 +1209,22 @@ public final class MovementTracker {
         if (in.ridingJumps.contains(null)) {
             horseRide.unclaim("a stop of a riding jump, which the client never sends");
         }
-        HorseRide.Step step = horseRide.tick(in.vehicleMoves, in.move, in.ridingJumps, baseSent.input(), view, entities, selfId, base.border(),
+        int due = horseRide.answersDue;
+        horseRide.answersDue = 0;
+        List<ServerboundPacket.MoveVehicle> moves = in.vehicleMoves;
+        if (due > 0 && horseRide.unclaimed == null) {
+            // handleMoveVehicle answered each while the packets before this tick ran: before the tick's own moves (the
+            // tick's other uses of its moves, the seat's, still see them all and so leave this tick out)
+            if (in.vehicleMovesBeforeMove < due) {
+                horseRide.unclaim("no answer to the server's vehicle move before the tick's own moves");
+            } else {
+                for (int i = 0; i < due; i++) {
+                    horseRide.answered(in.vehicleMoves.get(i));
+                }
+                moves = List.copyOf(in.vehicleMoves.subList(due, in.vehicleMoves.size()));
+            }
+        }
+        HorseRide.Step step = horseRide.tick(moves, in.move, in.ridingJumps, baseSent.input(), view, entities, selfId, base.border(),
                 horseRide.pig ? holding(CARROT_ON_A_STICK) : horseRide.strider ? holding(WARPED_FUNGUS_ON_A_STICK) : Boolean.TRUE, baseSent.sprinting());
         ServerboundPacket.MoveVehicle sentVehicle = in.vehicleMoves.isEmpty() ? null : in.vehicleMoves.getLast();
         if (step == null) {
@@ -1284,12 +1304,12 @@ public final class MovementTracker {
                     horseRide.unclaim("the player teleported while riding");
                 }
             }
-            case ClientboundPacket.MoveVehicle ignored -> {
+            case ClientboundPacket.MoveVehicle move -> {
                 if (ride != null) {
                     ride.unclaim("the server moved the vehicle"); // handleMoveVehicle snaps it and answers outside the tick
                 }
                 if (horseRide != null) {
-                    horseRide.unclaim("the server moved the vehicle");
+                    horseRide.serverMove(move.position(), move.yRot(), move.xRot()); // its answer is followed in horseTick
                 }
             }
             case ClientboundPacket.TeleportEntity teleport -> {
