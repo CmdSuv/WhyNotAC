@@ -317,8 +317,10 @@ final class HorseRide {
         }
         ride.noGravity = m.noGravity();
         ride.noAi = (m.mobFlags() & MOB_FLAG_NO_AI) != 0;
-        // Where its motion was set it may have met water or lava since (Entity.baseTick pushes it): none there, and the
-        // blocks there unchanged since
+        // Where its motion was set it may have met water or lava since (Entity.baseTick pushes it): none there but water
+        // blocks whose current is nothing (still water pushes nothing: Horse.stillWater; in it only the fall is forgotten,
+        // and the ride starts with none), and the blocks there unchanged since. A waterlogged block, a bubble column or
+        // kelp is not plain water and still ends the claim
         float height = height(ride.type);
         double half = width(ride.type) / 2.0F;
         int x0 = (int) Math.floor(Math.min(m.sweptMin().x(), m.position().x()) - half) - 1;
@@ -337,7 +339,16 @@ final class HorseRide {
             for (int y = y0; y <= y1; y++) {
                 for (int z = z0; z <= z1; z++) {
                     int state = view.blockState(x, y, z);
-                    if (state == ClientWorld.UNKNOWN || view.states().fluidKind(state) != BlockStates.FLUID_NONE) {
+                    if (state != ClientWorld.UNKNOWN && view.states().fluidKind(state) == BlockStates.FLUID_NONE) {
+                        continue;
+                    }
+                    boolean still;
+                    try {
+                        still = state != ClientWorld.UNKNOWN && view.states().block(state).equals("minecraft:water") && Horse.stillWater(view, x, y, z);
+                    } catch (Colliders.Unknown e) {
+                        still = false;
+                    }
+                    if (!still) {
                         return unclaimed(vehicle, since, "water or lava where the horse has been, which pushes it");
                     }
                 }

@@ -336,6 +336,21 @@ public final class Horse {
                 below, x, y, z);
     }
 
+    /**
+     * Whether the block at {@code (x, y, z)} holds water whose current is nothing ({@code FluidState.getFlow} zero:
+     * {@link Terrain#flow}). {@code Entity.updateFluidHeightAndDoFluidPushing} adds the currents an entity's box touches
+     * only where their sum is longer than 0, so such water does not push a horse.
+     */
+    public static boolean stillWater(Colliders.World world, int x, int y, int z) throws Colliders.Unknown {
+        BlockPos pos = new BlockPos(x, y, z);
+        int s = Terrain.state(world, pos);
+        if (world.states().fluidKind(s) != BlockStates.FLUID_WATER) {
+            return false;
+        }
+        Vec3d flow = Terrain.flow(world, pos, s, BlockStates.FLUID_WATER);
+        return flow.x() == 0.0 && flow.y() == 0.0 && flow.z() == 0.0;
+    }
+
     private HorseState state() {
         return new HorseState(x, y, z, delta, yRot, xRot, onGround, horizontalCollision, verticalCollision, verticalCollisionBelow, fallDistance, support,
                 onGroundNoBlocks, stuck, inPowderSnow, noJumpDelay, jumpPendingScale, allowStandSliding, standing, standCounter, interpolation,

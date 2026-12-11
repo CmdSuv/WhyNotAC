@@ -2426,6 +2426,41 @@ class MovementCheckTest {
     }
 
     @Test
+    void aHorseMountedInStillWaterIsFollowedAndAMoveUpIsAFinding() throws Exception {
+        ticks(5, NONE, 30.0F);
+        standInWater(); // sources two deep, x and z -6 to 6: their current is nothing, so they push nothing
+        horseOnGround(3.0, 0.5);
+        mountHorse(3.0, 0.5);
+        for (int i = 0; i < 20; i++) {
+            horseRideTick(i < 10 ? NONE : FORWARD, Vec3d.ZERO, -1);
+        }
+        List<MovementTracker.Tick> rides = horseTicks();
+        assertEquals(20, rides.size(), String.valueOf(rides));
+        assertTrue(rides.stream().allMatch(t -> t.outcome() == MovementTracker.Outcome.EXPLAINED), String.valueOf(rides));
+        assertEquals(List.of(), evidence);
+        horseRideTick(FORWARD, new Vec3d(0.0, 0.5, 0.0), -1);
+        assertEquals(1, evidence.size(), String.valueOf(horseTicks()));
+        assertTrue(evidence.get(0).summary().startsWith("rode a horse as no vanilla client could"), evidence.get(0).summary());
+    }
+
+    @Test
+    void noHorseClaimWhereFlowingWaterMayHavePushedItBeforeTheMount() throws Exception {
+        ticks(5, NONE, 30.0F);
+        standInWater();
+        place(4, 64, 0, STATES.stateOf("minecraft:water", "level=1")); // next to the horse: lower than its neighbours, it flows
+        horseOnGround(3.0, 0.5);
+        mountHorse(3.0, 0.5);
+        for (int i = 0; i < 5; i++) {
+            horseRideTick(NONE, new Vec3d(0.0, i == 4 ? 0.5 : 0.0, 0.0), -1);
+        }
+        List<MovementTracker.Tick> rides = horseTicks();
+        assertEquals(5, rides.size());
+        assertTrue(rides.stream().allMatch(t -> t.outcome() == MovementTracker.Outcome.NO_CLAIM && t.reason().contains("water or lava")),
+                String.valueOf(rides));
+        assertEquals(List.of(), evidence);
+    }
+
+    @Test
     void aVehicleMoveWhileRidingNothingIsAFinding() throws Exception {
         ticks(10, FORWARD, 30.0F);
         // on foot it would only end the claim: here it covers a step half a block too far
