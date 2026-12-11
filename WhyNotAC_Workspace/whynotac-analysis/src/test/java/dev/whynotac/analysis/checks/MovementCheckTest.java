@@ -2627,6 +2627,73 @@ class MovementCheckTest {
         assertEquals(List.of(), evidence);
     }
 
+    /** The server sets the player's own air (DATA_AIR_SUPPLY_ID) where the client may process it before its next tick or after. */
+    private int ownAirAcrossATick() {
+        out(new ClientboundPacket.SetEntityData(SELF, List.of(new ClientboundPacket.SetEntityData.DataEntry(1,
+                ClientboundPacket.SetEntityData.Kind.INT, 299)), 0));
+        return ping();
+    }
+
+    @Test
+    void theRidersOwnDataTheClientMayOrMayNotHaveSetBeforeATickKeepsTheRidesClaimed() throws Exception {
+        ticks(5, NONE, 30.0F);
+        boatOnGround(6.5, 6.5);
+        mount(6.5, 6.5);
+        for (int i = 0; i < 5; i++) {
+            rideTick(FORWARD, Vec3d.ZERO);
+        }
+        int id = ownAirAcrossATick();
+        rideTick(FORWARD, Vec3d.ZERO);
+        acknowledge(id);
+        for (int i = 0; i < 5; i++) {
+            rideTick(FORWARD, Vec3d.ZERO);
+        }
+        List<MovementTracker.Tick> rides = rideTicks();
+        assertEquals(11, rides.size(), String.valueOf(rides));
+        assertTrue(rides.stream().allMatch(t -> t.outcome() == MovementTracker.Outcome.EXPLAINED), String.valueOf(rides));
+        rideTick(FORWARD, new Vec3d(0.0, 0.5, 0.0));
+        assertEquals(1, evidence.size(), String.valueOf(rideTicks()));
+    }
+
+    @Test
+    void theRidersOwnDataTheClientMayOrMayNotHaveSetBeforeATickKeepsTheHorseClaimed() throws Exception {
+        ticks(5, NONE, 30.0F);
+        horseOnGround(6.5, 6.5);
+        mountHorse(6.5, 6.5);
+        for (int i = 0; i < 5; i++) {
+            horseRideTick(FORWARD, Vec3d.ZERO, -1);
+        }
+        int id = ownAirAcrossATick();
+        horseRideTick(FORWARD, Vec3d.ZERO, -1);
+        acknowledge(id);
+        for (int i = 0; i < 5; i++) {
+            horseRideTick(FORWARD, Vec3d.ZERO, -1);
+        }
+        List<MovementTracker.Tick> rides = horseTicks();
+        assertEquals(11, rides.size(), String.valueOf(rides));
+        assertTrue(rides.stream().allMatch(t -> t.outcome() == MovementTracker.Outcome.EXPLAINED), String.valueOf(rides));
+        horseRideTick(FORWARD, new Vec3d(0.0, 0.5, 0.0), -1);
+        assertEquals(1, evidence.size(), String.valueOf(horseTicks()));
+    }
+
+    @Test
+    void theRidersSprintFlagTheClientMayOrMayNotHaveSetBeforeATickEndsACamelsClaim() throws Exception {
+        ticks(5, NONE, 30.0F);
+        camelOnGround(6.5, 6.5, 1000L, 0L);
+        mountCamel(6.5, 6.5);
+        for (int i = 0; i < 5; i++) {
+            camelRideTick(FORWARD, false, Vec3d.ZERO, null);
+        }
+        out(new ClientboundPacket.SetEntityData(SELF, List.of(new ClientboundPacket.SetEntityData.DataEntry(0,
+                ClientboundPacket.SetEntityData.Kind.BYTE, 0)), 0)); // its shared flags: a camel's speed reads the sprint
+        int id = ping();
+        camelRideTick(FORWARD, false, Vec3d.ZERO, null);
+        acknowledge(id);
+        camelRideTick(FORWARD, false, Vec3d.ZERO, null);
+        assertEquals("riding: packets the client may or may not have processed", horseTicks().getLast().reason());
+        assertEquals(List.of(), evidence);
+    }
+
     @Test
     void aHorseDataEntryOfTheRideTheClientMayOrMayNotHaveSetBeforeATickEndsTheClaim() throws Exception {
         ticks(5, NONE, 30.0F);

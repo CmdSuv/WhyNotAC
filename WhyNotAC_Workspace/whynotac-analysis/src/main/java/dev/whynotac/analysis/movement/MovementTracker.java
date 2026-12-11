@@ -1166,7 +1166,7 @@ public final class MovementTracker {
         if (ride == null) {
             return null;
         }
-        if (ambiguous || w[0] != w[1]) {
+        if (ambiguousPackets.stream().anyMatch(p -> !unreadOwnData(p.packet, false)) || !rideIgnoresAmbiguousSelf(w, false)) {
             ride.unclaim("packets the client may or may not have processed");
         }
         BoatRide.Step step = ride.tick(in.paddles, in.vehicleMoves, baseSent.input(), view, entities, selfId, base.border());
@@ -1206,7 +1206,7 @@ public final class MovementTracker {
 
     private Tick horseTick(long number, TimelineEvent.Inbound end, TickInput in, long[] w, List<RidePacket> ambiguous, View view,
             ClientEntities entities) {
-        if (w[0] != w[1]) {
+        if (!rideIgnoresAmbiguousSelf(w, horseRide.camel)) {
             horseRide.unclaim("packets the client may or may not have processed");
         }
         for (RidePacket p : ambiguous) {
@@ -1275,11 +1275,31 @@ public final class MovementTracker {
         return switch (p.packet) {
             case ClientboundPacket.SetEntityMotion m when m.entityId() == horseRide.vehicle -> horseRide.stateChange(m);
             case ClientboundPacket.SetEntityData d when d.entityId() == horseRide.vehicle && d.entityId() != selfId -> horseRide.stateChange(d);
-            // the rider's sprint (its shared flags) is read by a camel only (riderSprinting)
-            case ClientboundPacket.SetEntityData d when d.entityId() == selfId
-                    && (!horseRide.camel || d.entries().stream().noneMatch(e -> e.index() == 0)) -> java.util.function.UnaryOperator.identity();
+            case ClientboundPacket.SetEntityData d when unreadOwnData(d, horseRide.camel) -> java.util.function.UnaryOperator.identity();
             default -> null;
         };
+    }
+
+    /**
+     * Whether a packet is the player's own data, none of which a ride reads but a camel's its sprint (its shared flags:
+     * {@code riderSprinting}); the vehicle's physics reads none of the rider's air, health, pose or the rest.
+     */
+    private boolean unreadOwnData(ClientboundPacket packet, boolean readsSprint) {
+        return packet instanceof ClientboundPacket.SetEntityData d && d.entityId() == selfId
+                && (!readsSprint || d.entries().stream().noneMatch(e -> e.index() == 0));
+    }
+
+    /**
+     * Whether the packets about the player the client may or may not have processed before this tick ({@link #window})
+     * are all its own data a ride reads none of ({@link #unreadOwnData}).
+     */
+    private boolean rideIgnoresAmbiguousSelf(long[] w, boolean readsSprint) {
+        for (long i = w[0]; i < w[1]; i++) {
+            if (!unreadOwnData(pendingAt(i).packet(), readsSprint)) {
+                return false;
+            }
+        }
+        return true;
     }
 
     /** A ride packet the client processed before the tick {@code number}. */
