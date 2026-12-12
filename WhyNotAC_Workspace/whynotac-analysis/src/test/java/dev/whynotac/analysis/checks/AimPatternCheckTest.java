@@ -41,6 +41,7 @@ class AimPatternCheckTest {
     private final List<Evidence> evidence = new ArrayList<>();
     private final List<Admissibility> rejected = new ArrayList<>();
     private PlayerSession session;
+    private Replicas replicas;
     private long seq;
     private long now;
     private int pingId;
@@ -57,7 +58,7 @@ class AimPatternCheckTest {
         now = 0;
         pingId = 0;
         SessionRegistry registry = new SessionRegistry(Runnable::run, 1, (s, e, t) -> { throw new AssertionError(t); });
-        Replicas replicas = Replicas.vanilla();
+        replicas = Replicas.vanilla();
         replicas.listeners().forEach(registry::addListener);
         registry.addListener(new AimPatternCheck(new EvidenceSink() {
             @Override
@@ -377,6 +378,98 @@ class AimPatternCheckTest {
         }
         assertTrue(evidence.stream().anyMatch(e -> "linear-combat-tracking".equals(e.details().get("reason"))),
                 "Expected linear-combat-tracking, got: " + evidence);
+    }
+
+    /** The centre of the zombie's box as the client sees it now (before this tick's interpolation step). */
+    private double[] zombieCentre() {
+        List<dev.whynotac.world.ClientEntities.PossibleState> states = new ArrayList<>();
+        replicas.entities().entities(session).forEachPossibleState(ZOMBIE, states::add);
+        assertEquals(1, states.size());
+        dev.whynotac.world.EntitySizes.Box b = states.get(0).bounds();
+        assertNotNull(b);
+        return new double[] {(b.minX() + b.maxX()) * 0.5, (b.minY() + b.maxY()) * 0.5, (b.minZ() + b.maxZ()) * 0.5};
+    }
+
+    private static float[] aimAt(double[] centre) {
+        double dx = centre[0] - 0.5;
+        double dy = centre[1] - (64.0 + 1.62);
+        double dz = centre[2] - 0.5;
+        float yaw = (float) (Math.toDegrees(Math.atan2(dz, dx)) - 90.0);
+        float pitch = (float) -Math.toDegrees(Math.atan2(dy, Math.hypot(dx, dz)));
+        return new float[] {yaw, pitch};
+    }
+
+    /**
+     * A zombie 3 blocks ahead strafes left and right (0.25 blocks a tick, turning every 6 to 9 ticks) for 80 ticks while
+     * the player attacks it every 10; {@code aim} turns the zombie's centres so far (the latest last) into the rotation.
+     */
+    private List<Evidence> strafingTarget(java.util.function.Function<List<double[]>, float[]> aim) {
+        out(new ClientboundPacket.AddEntity(ZOMBIE, new UUID(5, 5), "minecraft:zombie", 0.5, 64.0, 3.5, Vec3d.ZERO, null,
+                (byte) 0, (byte) 0, (byte) 0, 0));
+        sync();
+        tick();
+        SplittableRandom random = new SplittableRandom(7);
+        List<double[]> seen = new ArrayList<>();
+        double x = 0.5;
+        double v = 0.25;
+        int untilTurn = 7;
+        for (int t = 0; t < 80; t++) {
+            if (--untilTurn == 0) {
+                v = -v;
+                untilTurn = 6 + random.nextInt(4);
+            }
+            x += v;
+            out(new ClientboundPacket.EntityPositionSync(ZOMBIE, new Vec3d(x, 64.0, 3.5), Vec3d.ZERO, 0.0F, 0.0F, true));
+            sync();
+            seen.add(zombieCentre());
+            float[] rotation = aim.apply(seen);
+            look(rotation[0], rotation[1]);
+            if (t % 10 == 5) {
+                attack();
+            }
+            tick();
+        }
+        return evidence.stream().filter(e -> "target-lock".equals(e.details().get("reason"))).toList();
+    }
+
+    @Test
+    void aLockOnAStrafingTargetIsCaught() {
+        List<Evidence> locks = strafingTarget(seen -> aimAt(seen.getLast()));
+        assertFalse(locks.isEmpty(), String.valueOf(evidence));
+        assertEquals(EvidenceClass.NOMINAL_STATISTIC, locks.get(0).evidenceClass());
+        assertTrue(Double.parseDouble(locks.get(0).details().get("residualRatio")) < 0.01, String.valueOf(locks.get(0)));
+    }
+
+    @Test
+    void aLockAimedAtTheHeadOnTheSensitivityGridIsCaught() {
+        double step = MouseTurnModel.TURN_SCALE * 0.6;
+        List<Evidence> locks = strafingTarget(seen -> {
+            double[] c = seen.getLast();
+            float[] r = aimAt(new double[] {c[0], c[1] + 0.7, c[2]});
+            return new float[] {(float) (Math.round(r[0] / step) * step), (float) (Math.round(r[1] / step) * step)};
+        });
+        assertFalse(locks.isEmpty(), String.valueOf(evidence));
+    }
+
+    @Test
+    void aPersonTrackingTheStrafeWithReactionLagIsNotALock() {
+        SplittableRandom noise = new SplittableRandom(11);
+        // the view 3 ticks (150 ms) behind, with a little hand noise
+        List<Evidence> locks = strafingTarget(seen -> {
+            float[] r = aimAt(seen.get(Math.max(0, seen.size() - 4)));
+            return new float[] {r[0] + (float) noise.nextDouble(-0.3, 0.3), r[1] + (float) noise.nextDouble(-0.2, 0.2)};
+        });
+        assertEquals(List.of(), locks);
+    }
+
+    @Test
+    void aPersonOneTickBehindWithHandNoiseIsNotALockEither() {
+        SplittableRandom noise = new SplittableRandom(13);
+        List<Evidence> locks = strafingTarget(seen -> {
+            float[] r = aimAt(seen.get(Math.max(0, seen.size() - 2)));
+            return new float[] {r[0] + (float) noise.nextDouble(-0.8, 0.8), r[1] + (float) noise.nextDouble(-0.5, 0.5)};
+        });
+        assertEquals(List.of(), locks);
     }
 
     @Test

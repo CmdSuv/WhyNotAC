@@ -15,8 +15,10 @@ import dev.whynotac.protocol.session.PingLedger;
 import dev.whynotac.protocol.session.PlayerSession;
 import dev.whynotac.protocol.session.TimelineEvent;
 import dev.whynotac.protocol.session.TimelineListener;
+import dev.whynotac.world.ClientEntities;
 import dev.whynotac.world.ClientInventory;
 import dev.whynotac.world.ClientSelf;
+import dev.whynotac.world.EntitySizes;
 import dev.whynotac.world.Replicas;
 import java.util.ArrayDeque;
 import java.util.List;
@@ -45,7 +47,18 @@ import java.util.TreeMap;
  *   <li>{@code robotic-tracking}: sustained moving combat turns with near-zero angular speed variance
  *       ({@link RunningMoments#sampleStdDev()});</li>
  *   <li>{@code combat-lattice-break}: an established discrete mouse lattice that suddenly breaks specifically during
- *       combat attack windows.</li>
+ *       combat attack windows;</li>
+ *   <li>{@code target-lock}: the rotation follows the attacked target's direction (as the client sees the target,
+ *       {@link ClientEntities}) with zero lag. Over {@link #LOCK_WINDOW} ticks the direction to the target's centre
+ *       sweeps at least {@link #LOCK_MIN_MOTION} degrees and the rotation's tick-to-tick change misses the direction's
+ *       by at most {@link #LOCK_MAX_RESIDUAL_RATIO} of it where the target's own movement turned it around at least
+ *       {@link #LOCK_MIN_REVERSALS} times, else at most {@link #LOCK_MAX_STEADY_RATIO}. A person's aim lags and
+ *       corrects: a target reversing its strafe is answered a few ticks late (visual reaction is no faster than about
+ *       150 ms), which alone leaves a residual of several times the per-tick motion, and even the player's own moves are
+ *       followed with corrective steps; over every such window of real play recorded (both accounts of a PvP session)
+ *       the residual never fell below 0.58 of the motion. A lock turns in the same tick, aimed at any fixed point of
+ *       the box. The client's own tick order is not known (whether it read the target before or after the target's
+ *       interpolation step, from its eye before or after its own move), so the best of those four readings counts.</li>
  * </ul>
  *
  * <p>Class S (nominal statistic): never triggers automated bans or neutralization ({@code docs/POLICY.md}).
@@ -53,7 +66,7 @@ import java.util.TreeMap;
 public final class AimPatternCheck implements TimelineListener {
 
     public static final String ID = "aim-pattern";
-    public static final int VERSION = 3;
+    public static final int VERSION = 4;
     static final long REPORT_INTERVAL_NANOS = 1_000_000_000L;
 
     // Signal 1: hit-and-snapback
@@ -90,6 +103,22 @@ public final class AimPatternCheck implements TimelineListener {
     static final double MIN_STEP_DEG = 0.005;
     static final double MAX_STEP_DEG = 1.5;
 
+    // Signal 4: target-lock (zero-lag tracking of the attacked target)
+    static final int LOCK_WINDOW = 20;
+    static final int LOCK_ENGAGED_TICKS = 40;
+    static final double LOCK_MIN_DISTANCE = 1.0;
+    static final double LOCK_MAX_DISTANCE = 6.0;
+    static final double LOCK_MAX_RADIUS = 0.01;
+    static final double LOCK_MAX_PITCH = 80.0;
+    static final double LOCK_MIN_MOTION = 20.0;
+    static final double LOCK_MIN_TARGET_MOTION = 10.0;
+    static final double LOCK_REVERSAL_SPEED = 0.3;
+    static final int LOCK_MIN_REVERSALS = 2;
+    static final double LOCK_MAX_RESIDUAL_RATIO = 0.10;
+    static final double LOCK_MAX_STEADY_RATIO = 0.05;
+    static final double LOCK_MAX_MEAN_OFFSET = 45.0;
+    private static final int LOCK_READINGS = 4;
+
     private static final PlayerSession.AttachmentKey STATE = new PlayerSession.AttachmentKey();
 
     private final EvidenceSink sink;
@@ -101,6 +130,13 @@ public final class AimPatternCheck implements TimelineListener {
     }
 
     private record SnapCandidate(long tick, float preYaw, float prePitch, long seq, long nano) {}
+
+    /**
+     * One tick of {@code target-lock}: the rotation sent, the direction to the target's centre for each reading
+     * (eye now or before its move, target now or before its step), and the target's own angular speed.
+     */
+    private record LockSample(float yaw, float pitch, double[] wantYaw, double[] wantPitch, double targetSpeed, boolean attacked,
+            long seq, long nano) {}
 
     private static final class State {
         final AdmissibilityTracker admissibility = new AdmissibilityTracker();
@@ -160,6 +196,12 @@ public final class AimPatternCheck implements TimelineListener {
         int nonCombatConsecutiveMisses;
         final ArrayDeque<long[]> combatLatticeSamples = new ArrayDeque<>(); // [breakFlag (0/1), seq, nano]
         int combatBreakCount;
+
+        // Target lock
+        final ArrayDeque<LockSample> lockSamples = new ArrayDeque<>();
+        int lockTarget = Integer.MIN_VALUE;
+        double[] lockEye;
+        double[] lockCentre;
     }
 
     @Override
@@ -251,6 +293,8 @@ public final class AimPatternCheck implements TimelineListener {
         state.prevPitch = currPitch;
         state.prevSeq = curr.sequence();
         state.prevNano = curr.nanoTime();
+
+        checkTargetLock(session, state, tick, tickEnd, self, currYaw, currPitch, attackedThisTick, curr);
 
         if (Float.compare(prevYaw, currYaw) == 0 && Float.compare(prevPitch, currPitch) == 0) {
             if (state.pendingSnap != null && tick - state.pendingSnap.tick() > 2) {
@@ -467,6 +511,165 @@ public final class AimPatternCheck implements TimelineListener {
         }
     }
 
+    private void checkTargetLock(PlayerSession session, State state, long tick, TimelineEvent.Inbound tickEnd, ClientSelf self,
+                                 float yaw, float pitch, boolean attackedThisTick, TickLook.Rotation rotation) {
+        int target = state.lastAttackTarget;
+        boolean engaged = state.lastAttackTick != Long.MIN_VALUE && tick - state.lastAttackTick <= LOCK_ENGAGED_TICKS;
+        List<ClientSelf.Eye> poses = self.eyes();
+        double[] eye = poses == null || poses.isEmpty() ? null : lockEye(poses.get(0)); // standing: crouching only shifts it
+        double[] centre = engaged ? lockCentre(replicas.entities().entities(session), target) : null;
+        if (target != state.lockTarget || eye == null || centre == null || Math.abs(pitch) > LOCK_MAX_PITCH) {
+            resetLock(state);
+            if (eye != null && centre != null && Math.abs(pitch) <= LOCK_MAX_PITCH) {
+                state.lockTarget = target;
+                state.lockEye = eye;
+                state.lockCentre = centre;
+            }
+            return;
+        }
+        double distance = Math.hypot(centre[0] - eye[0], centre[2] - eye[2]);
+        if (distance < LOCK_MIN_DISTANCE || distance > LOCK_MAX_DISTANCE) {
+            resetLock(state);
+            state.lockTarget = target;
+            state.lockEye = eye;
+            state.lockCentre = centre;
+            return;
+        }
+        double[][] eyes = {eye, eye, state.lockEye, state.lockEye};
+        double[][] centres = {centre, state.lockCentre, centre, state.lockCentre};
+        double[] wantYaw = new double[LOCK_READINGS];
+        double[] wantPitch = new double[LOCK_READINGS];
+        for (int k = 0; k < LOCK_READINGS; k++) {
+            wantYaw[k] = yawTo(eyes[k], centres[k]);
+            wantPitch[k] = pitchTo(eyes[k], centres[k]);
+        }
+        double targetSpeed = VanillaMath.wrapDegrees(wantYaw[2] - wantYaw[3]); // the eye held still, the target stepped
+        state.lockEye = eye;
+        state.lockCentre = centre;
+        state.lockSamples.addLast(new LockSample(yaw, pitch, wantYaw, wantPitch, targetSpeed, attackedThisTick,
+                rotation.sequence(), rotation.nanoTime()));
+        while (state.lockSamples.size() > LOCK_WINDOW) {
+            state.lockSamples.pollFirst();
+        }
+        if (state.lockSamples.size() < LOCK_WINDOW) {
+            return;
+        }
+        LockSample[] w = state.lockSamples.toArray(new LockSample[0]);
+        int attacks = 0;
+        int reversals = 0;
+        int lastSign = 0;
+        double targetMotion = 0.0;
+        for (int i = 0; i < w.length; i++) {
+            if (w[i].attacked()) {
+                attacks++;
+            }
+            if (i == 0) {
+                continue; // its target speed reaches back before the window
+            }
+            double u = w[i].targetSpeed();
+            targetMotion += Math.abs(u);
+            if (Math.abs(u) >= LOCK_REVERSAL_SPEED) {
+                int sign = u > 0.0 ? 1 : -1;
+                if (lastSign != 0 && sign != lastSign) {
+                    reversals++;
+                }
+                lastSign = sign;
+            }
+        }
+        if (attacks < 1) {
+            return;
+        }
+        boolean reversing = reversals >= LOCK_MIN_REVERSALS && targetMotion >= LOCK_MIN_TARGET_MOTION;
+        int best = -1;
+        double bestRatio = Double.POSITIVE_INFINITY;
+        double bestMotion = 0.0;
+        double bestOffset = 0.0;
+        for (int k = 0; k < LOCK_READINGS; k++) {
+            double motion = 0.0;
+            double residual = 0.0;
+            double offset = 0.0;
+            for (int i = 1; i < w.length; i++) {
+                double cos = Math.cos(Math.toRadians(w[i].pitch()));
+                double wantDYaw = VanillaMath.wrapDegrees(w[i].wantYaw()[k] - w[i - 1].wantYaw()[k]);
+                double wantDPitch = w[i].wantPitch()[k] - w[i - 1].wantPitch()[k];
+                double dYaw = VanillaMath.wrapDegrees((double) w[i].yaw() - w[i - 1].yaw());
+                double dPitch = (double) w[i].pitch() - w[i - 1].pitch();
+                motion += Math.hypot(wantDYaw * cos, wantDPitch);
+                residual += Math.hypot(VanillaMath.wrapDegrees(dYaw - wantDYaw) * cos, dPitch - wantDPitch);
+                offset += Math.hypot(VanillaMath.wrapDegrees((double) w[i].yaw() - w[i].wantYaw()[k]) * cos,
+                        (double) w[i].pitch() - w[i].wantPitch()[k]);
+            }
+            double ratio = residual / motion;
+            if (motion >= LOCK_MIN_MOTION && ratio < bestRatio) {
+                best = k;
+                bestRatio = ratio;
+                bestMotion = motion;
+                bestOffset = offset / (w.length - 1);
+            }
+        }
+        if (best < 0 || bestRatio > (reversing ? LOCK_MAX_RESIDUAL_RATIO : LOCK_MAX_STEADY_RATIO) || bestOffset > LOCK_MAX_MEAN_OFFSET) {
+            return;
+        }
+        Map<String, String> details = new TreeMap<>();
+        details.put("reason", "target-lock");
+        details.put("target", Integer.toString(target));
+        details.put("ticks", Integer.toString(LOCK_WINDOW));
+        details.put("residualRatio", format(bestRatio));
+        details.put("sweptDegrees", format(bestMotion));
+        details.put("targetDegrees", format(targetMotion));
+        details.put("reversals", Integer.toString(reversals));
+        details.put("meanOffset", format(bestOffset));
+        details.put("reading", (best < 2 ? "eye-after-move" : "eye-before-move") + "," + (best % 2 == 0 ? "target-after-step" : "target-before-step"));
+        if (report(session, state, w[0].seq(), w[0].nano(), tickEnd,
+                String.format(Locale.ROOT, "target-lock: rotation followed target %d with %.1f%% residual over %.1f deg (%d reversals in %d ticks)",
+                        target, bestRatio * 100.0, bestMotion, reversals, LOCK_WINDOW), details)) {
+            state.lockSamples.clear();
+        }
+    }
+
+    /** The standing eye's position where it is known to within {@link #LOCK_MAX_RADIUS}, else null. */
+    private static double[] lockEye(ClientSelf.Eye eye) {
+        if (eye == null || eye.radius() > LOCK_MAX_RADIUS || eye.y1() - eye.y0() > LOCK_MAX_RADIUS
+                || !Double.isFinite(eye.x()) || !Double.isFinite(eye.y0()) || !Double.isFinite(eye.y1()) || !Double.isFinite(eye.z())) {
+            return null;
+        }
+        return new double[] {eye.x(), (eye.y0() + eye.y1()) * 0.5, eye.z()};
+    }
+
+    /** The centre of {@code target}'s box as the client sees it, where that is a single state known to within {@link #LOCK_MAX_RADIUS}. */
+    private static double[] lockCentre(ClientEntities entities, int target) {
+        if (target == Integer.MIN_VALUE) {
+            return null;
+        }
+        List<ClientEntities.PossibleState> states = new java.util.ArrayList<>(2);
+        entities.forEachPossibleState(target, states::add);
+        if (states.size() != 1) {
+            return null;
+        }
+        ClientEntities.PossibleState s = states.get(0);
+        EntitySizes.Box b = s.bounds();
+        if (!s.present() || !s.known() || !s.positionKnown() || b == null || s.positionRadius() > LOCK_MAX_RADIUS) {
+            return null;
+        }
+        double[] c = {(b.minX() + b.maxX()) * 0.5, (b.minY() + b.maxY()) * 0.5, (b.minZ() + b.maxZ()) * 0.5};
+        return Double.isFinite(c[0]) && Double.isFinite(c[1]) && Double.isFinite(c[2]) ? c : null;
+    }
+
+    private static double yawTo(double[] eye, double[] at) {
+        return Math.toDegrees(Math.atan2(at[2] - eye[2], at[0] - eye[0])) - 90.0;
+    }
+
+    private static double pitchTo(double[] eye, double[] at) {
+        return -Math.toDegrees(Math.atan2(at[1] - eye[1], Math.hypot(at[0] - eye[0], at[2] - eye[2])));
+    }
+
+    private static void resetLock(State state) {
+        state.lockSamples.clear();
+        state.lockTarget = Integer.MIN_VALUE;
+        state.lockEye = null;
+        state.lockCentre = null;
+    }
+
     private void checkLattice(PlayerSession session, State state, long tick, TimelineEvent.Inbound tickEnd,
                               float prevYaw, float currYaw, float prevPitch, float currPitch,
                               double dYaw, double dPitch, boolean pitchValid) {
@@ -644,6 +847,7 @@ public final class AimPatternCheck implements TimelineListener {
         state.prevCleanPitchDelta = Double.NaN;
         state.combatLatticeSamples.clear();
         state.combatBreakCount = 0;
+        resetLock(state);
     }
 
     private static void initCandidateStep(State state, double step) {
