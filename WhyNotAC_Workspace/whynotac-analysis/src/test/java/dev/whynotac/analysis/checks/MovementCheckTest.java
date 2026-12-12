@@ -3106,6 +3106,21 @@ class MovementCheckTest {
         assertTrue(count(MovementTracker.Outcome.EXPLAINED) > explainedBefore, String.valueOf(ticks));
     }
 
+    /** A velocity module that keeps nearly all of the knockback: the tick it moves with is still not the vanilla one. */
+    @org.junit.jupiter.params.ParameterizedTest
+    @org.junit.jupiter.params.provider.CsvSource({"0.999,1.0", "1.0,0.999", "0.95,0.95"})
+    void knockbackTheClientAppliedOnlyInPartIsAFinding(double horizontal, double vertical) throws Exception {
+        ticks(10, FORWARD, 30.0F);
+        Vec3d knockback = new Vec3d(0.4, 0.36, -0.2);
+        out(ClientboundPacket.SetEntityMotion.received(SELF, knockback));
+        sync();
+        Vec3d motion = ClientboundPacket.SetEntityMotion.received(SELF, knockback).clientMotion();
+        player = withDelta(player, new Vec3d(motion.x() * horizontal, motion.y() * vertical, motion.z() * horizontal));
+        ticks(10, FORWARD, 30.0F);
+        assertEquals(1, evidence.size(), String.valueOf(ticks));
+        assertEquals(1, count(MovementTracker.Outcome.UNEXPLAINED), String.valueOf(ticks));
+    }
+
     @Test
     void knockbackTheClientDidNotApplyIsAFinding() throws Exception {
         ticks(10, FORWARD, 30.0F);
