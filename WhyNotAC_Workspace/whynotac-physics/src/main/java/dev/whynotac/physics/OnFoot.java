@@ -758,13 +758,13 @@ public final class OnFoot {
     private float blockJumpFactor() throws Colliders.Unknown {
         BlockPos feet = BlockPos.containing(x, y, z);
         float atFeet = states.jumpFactor(state(feet));
-        return atFeet == 1.0 ? states.jumpFactor(state(onPos(0.500001F))) : atFeet;
+        return atFeet == 1.0 ? Terrain.property(world, onPos(0.500001F), BlockStates::jumpFactor) : atFeet;
     }
 
     /** {@code LivingEntity.travelInAir}. */
     private void travelInAir(Vec3d input) throws Colliders.Unknown {
         BlockPos below = onPos(0.500001F);
-        float friction = onGround ? states.friction(state(below)) : 1.0F;
+        float friction = onGround ? Terrain.property(world, below, BlockStates::friction) : 1.0F;
         float drag = friction * 0.91F;
         // handleRelativeFrictionAndCalculateMovement
         delta = delta.add(Vec3d.inputVector(input, frictionInfluencedSpeed(friction), yRot));
@@ -1154,8 +1154,7 @@ public final class OnFoot {
         onGround = verticalCollisionBelow;
         checkSupportingBlock(collided);
         minorHorizontalCollision = horizontalCollision && isHorizontalCollisionMinor(collided);
-        BlockPos legacy = onPos(0.2F);
-        int legacyState = state(legacy);
+        BlockPos legacy = onPos(0.2F); // getOnPosLegacy: its state counts only after a vertical collision (read there)
         // checkFallDamage: LivingEntity's looks for water again when not in it (and pushes), then Entity's counts the fall
         if (!wasTouchingWater) {
             updateInWaterStateAndDoWaterCurrentPushing();
@@ -1170,7 +1169,7 @@ public final class OnFoot {
             delta = new Vec3d(xHit ? 0.0 : delta.x(), delta.y(), zHit ? 0.0 : delta.z());
         }
         if (movement.y() != collided.y()) {
-            updateEntityMovementAfterFallOn(states.block(legacyState));
+            updateEntityMovementAfterFallOn(states.block(state(legacy)));
         }
         float speedFactor = blockSpeedFactor();
         delta = delta.multiply(speedFactor, 1.0, speedFactor);

@@ -3834,7 +3834,9 @@ class MovementCheckTest {
         ping();
         ticks(2, NONE, 30.0F);
         assertTrue(ticks.subList(ticks.size() - 2, ticks.size()).stream()
-                .allMatch(t -> t.outcome() != MovementTracker.Outcome.EXPLAINED && t.reason().contains("unknown block at 0 63 0")), String.valueOf(ticks));
+                .allMatch(t -> t.outcome() != MovementTracker.Outcome.EXPLAINED
+                        && (t.reason().contains("unknown block at 0 63 0") || t.reason().contains("unknown block at BlockPos[x=0, y=63, z=0]"))),
+                String.valueOf(ticks));
         assertEquals(List.of(), evidence);
     }
 
@@ -4818,6 +4820,42 @@ class MovementCheckTest {
                 String.valueOf(ticks.subList(walkStart, ticks.size())));
         assertEquals(0, count(MovementTracker.Outcome.UNEXPLAINED), String.valueOf(ticks));
         assertEquals(List.of(), evidence);
+    }
+
+    /**
+     * Into chunk (2, 0), which the client holds none of, standing (its ground carries over the teleport); the chunk comes
+     * just before the client's first tick there, which may come before or after the client processed it.
+     */
+    private int teleportIntoAFreshChunk() throws Exception {
+        ticks(3, NONE, 0.0F, 0.0F);
+        out(new ClientboundPacket.ForgetLevelChunk(2, 0));
+        sync();
+        teleport(36.5, 64.0, 4.5, 0.0F, 0.0F);
+        int start = ticks.size();
+        out(new ClientboundPacket.LevelChunk(2, 0, chunk(OVERWORLD.sections())));
+        return start;
+    }
+
+    @Test
+    void theTickAfterATeleportIntoAChunkTheClientMayNotHoldYetIsFollowed() throws Exception {
+        int start = teleportIntoAFreshChunk();
+        // standing still, the empty chunk (void air everywhere) and the loaded one move the player alike: no move, its
+        // friction and the speed factor below the same
+        tick(NONE, 0.0F, 0.0F, Vec3d.ZERO);
+        sync();
+        ticks(3, NONE, 0.0F, 0.0F);
+        ticks(4, FORWARD, 0.0F, 0.0F);
+        List<MovementTracker.Tick> segment = ticks.subList(start, ticks.size());
+        assertTrue(segment.stream().allMatch(t -> t.outcome() == MovementTracker.Outcome.EXPLAINED), String.valueOf(segment));
+        assertEquals(List.of(), evidence);
+    }
+
+    @Test
+    void aClientMovingWhereNeitherChunkLetsItInThatTickIsAFinding() throws Exception {
+        int start = teleportIntoAFreshChunk();
+        tick(NONE, 0.0F, 0.0F, new Vec3d(0.2, 0.0, 0.0));
+        List<MovementTracker.Tick> segment = ticks.subList(start, ticks.size());
+        assertEquals(MovementTracker.Outcome.UNEXPLAINED, segment.getLast().outcome(), String.valueOf(segment));
     }
 
     // --- boats as solid entities on foot ---

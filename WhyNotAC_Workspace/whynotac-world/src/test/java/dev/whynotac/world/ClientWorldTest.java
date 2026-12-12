@@ -215,7 +215,8 @@ class ClientWorldTest {
     void anUnsettledBlockMayHoldEachStateBeforeItsPendingChanges() {
         login(10, OVERWORLD);
         loadStone(0, 0);
-        assertEquals(null, world.possibleStates(5, 10, 5)); // the chunk itself is not settled
+        // the chunk itself is not settled: loaded where the client held none, it holds that chunk or the empty one
+        assertArrayEquals(new int[] {VOID_AIR, STONE}, world.possibleStates(5, 10, 5));
         sync();
         assertArrayEquals(new int[] {STONE}, world.possibleStates(5, 10, 5));
         out(new ClientboundPacket.BlockUpdate(new BlockPosition(5, 10, 5), DIRT));
@@ -236,6 +237,61 @@ class ClientWorldTest {
         assertEquals(null, world.possibleStates(9, 10, 5));
         sync();
         assertArrayEquals(new int[] {STONE}, world.possibleStates(9, 10, 5));
+    }
+
+    @Test
+    void aChunkLoadedWhereTheClientHeldNoneHoldsItOrTheEmptyChunkUntilAcknowledged() {
+        login(2, OVERWORLD);
+        loadStone(0, 0);
+        assertEquals(ClientWorld.UNKNOWN, world.settledBlockState(5, 10, 5));
+        assertArrayEquals(new int[] {VOID_AIR, STONE}, world.possibleStates(5, 10, 5));
+        assertArrayEquals(new int[] {VOID_AIR}, world.possibleStates(5, 400, 5)); // above the build height: void air either way
+        sync();
+        assertArrayEquals(new int[] {STONE}, world.possibleStates(5, 10, 5));
+        // sent again while held: the client may hold the old chunk, which is gone from here
+        loadStone(0, 0);
+        assertEquals(null, world.possibleStates(5, 10, 5));
+        sync();
+        // a block changed in a fresh chunk before the client processed it: the state before it holds only with the chunk
+        loadStone(1, 0);
+        out(new ClientboundPacket.BlockUpdate(new BlockPosition(21, 10, 5), DIRT));
+        assertEquals(null, world.possibleStates(21, 10, 5));
+        assertArrayEquals(new int[] {VOID_AIR, STONE}, world.possibleStates(22, 10, 5));
+        sync();
+        // forgotten, then loaded again before the client processed the forget: it may still hold the old chunk
+        out(new ClientboundPacket.ForgetLevelChunk(1, 0));
+        loadStone(1, 0);
+        assertEquals(null, world.possibleStates(22, 10, 5));
+        sync();
+        assertArrayEquals(new int[] {STONE}, world.possibleStates(22, 10, 5));
+        // loaded fresh, then forgotten before the client processed either: it may hold it, though none is held here
+        loadStone(2, 0);
+        out(new ClientboundPacket.ForgetLevelChunk(2, 0));
+        assertEquals(VOID_AIR, world.blockState(37, 10, 5));
+        assertEquals(null, world.possibleStates(37, 10, 5));
+        sync();
+        assertArrayEquals(new int[] {VOID_AIR}, world.possibleStates(37, 10, 5));
+    }
+
+    @Test
+    void aChunkLoadedInRangeOfAViewTheClientMayStillHaveIsNotFresh() {
+        login(2, OVERWORLD); // the client stores chunks 2 + 3 around its centre
+        out(new ClientboundPacket.ChunkCacheCenter(-8, 0));
+        loadStone(-11, 0); // out of range of the old centre: the client holds none there under either view
+        assertArrayEquals(new int[] {VOID_AIR, STONE}, world.possibleStates(-11 * 16, 10, 0));
+        out(new ClientboundPacket.ChunkCacheCenter(0, 0));
+        sync();
+        out(new ClientboundPacket.ChunkCacheCenter(-8, 0));
+        loadStone(-4, 0); // also in range of the centre the client may still have, (0, 0)
+        assertEquals(null, world.possibleStates(-4 * 16, 10, 0));
+        sync();
+        assertArrayEquals(new int[] {STONE}, world.possibleStates(-4 * 16, 10, 0));
+        // loaded fresh, then out of range of a new centre before the client processed either: in range of the one it may still
+        // have, it may hold it, though out of range here it reads none
+        loadStone(-11, 2);
+        out(new ClientboundPacket.ChunkCacheCenter(0, 0));
+        assertEquals(VOID_AIR, world.blockState(-11 * 16, 10, 32));
+        assertEquals(null, world.possibleStates(-11 * 16, 10, 32));
     }
 
     @Test

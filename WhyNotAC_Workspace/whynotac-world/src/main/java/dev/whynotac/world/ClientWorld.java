@@ -80,6 +80,11 @@ public final class ClientWorld {
     private final Map<Long, ArrayDeque<Integer>> previousStates = new HashMap<>();
     private final LongCounterMap unsettledChunks = new LongCounterMap();
     /**
+     * For each unsettled chunk, its pending loads into a position where the client could hold no chunk ({@link #fresh}): a
+     * chunk whose only pending change is one of these holds that chunk or none, the empty chunk's void air.
+     */
+    private final LongCounterMap freshChunks = new LongCounterMap();
+    /**
      * The login or respawn that gave the client a new level while it held one ({@code handleLogin}, or
      * {@code handleRespawn} into another dimension: a new {@code ClientLevel}), until the client answers a transaction
      * sent after it; {@code Long.MIN_VALUE}: none. Until then the client may still be in the old level, whose blocks are
@@ -414,6 +419,9 @@ public final class ClientWorld {
             Pending p = pending.pollFirst();
             LongCounterMap counts = p.kind == Pending.BLOCK ? unsettledBlocks : unsettledChunks;
             counts.decrement(p.key);
+            if (p.kind == Pending.FRESH_CHUNK) {
+                freshChunks.decrement(p.key);
+            }
             if (p.kind == Pending.BLOCK) {
                 previousStates.computeIfPresent(p.key, (k, before) -> {
                     before.pollFirst();
@@ -468,6 +476,7 @@ public final class ClientWorld {
         unsettledBlocks.clear();
         previousStates.clear();
         unsettledChunks.clear();
+        freshChunks.clear();
         pending.clear();
         pendingViews.clear();
         // A new ClientLevel has a new BlockStatePredictionHandler: its block-action sequence starts again.
@@ -513,6 +522,7 @@ public final class ClientWorld {
         }
         change(sequence, (long) chunk.x() << 4, Long.MIN_VALUE, (long) chunk.z() << 4, ((long) chunk.x() << 4) + 15, Long.MAX_VALUE,
                 ((long) chunk.z() << 4) + 15);
+        boolean fresh = fresh(chunk.x(), chunk.z());
         Column replaced = storage.replace(column);
         if (replaced != null) {
             drop(replaced);
@@ -520,7 +530,26 @@ public final class ClientWorld {
             moverChange(sequence, (long) chunk.x() << 4, minY, (long) chunk.z() << 4, ((long) chunk.x() << 4) + 15, minY + sections * 16L - 1,
                     ((long) chunk.z() << 4) + 15);
         }
-        pend(sequence, Pending.CHUNK, chunkKey(chunk.x(), chunk.z()));
+        pend(sequence, fresh ? Pending.FRESH_CHUNK : Pending.CHUNK, chunkKey(chunk.x(), chunk.z()));
+    }
+
+    /**
+     * True if the client cannot hold a chunk at this position before it processes a load of it sent now, whatever it processed
+     * so far: none is held here, no change to this chunk is waiting, and no view the client may still have (each waiting
+     * change of the view or its radius, made after the changes before it) has the position in range. A change that
+     * dropped a chunk from this position's storage slot (a load of another, a resize) came after the view that last had
+     * the position in range, so while it waits that view does too.
+     */
+    private boolean fresh(int chunkX, int chunkZ) {
+        if (storage.get(chunkX, chunkZ) != null || unsettledChunks.containsKey(chunkKey(chunkX, chunkZ))) {
+            return false;
+        }
+        for (View view : pendingViews) {
+            if (view.inRange(chunkX, chunkZ)) {
+                return false;
+            }
+        }
+        return true;
     }
 
     /**
@@ -750,6 +779,9 @@ public final class ClientWorld {
     private void pend(long sequence, int kind, long key) {
         pending.add(new Pending(sequence, kind, key));
         (kind == Pending.BLOCK ? unsettledBlocks : unsettledChunks).increment(key);
+        if (kind == Pending.FRESH_CHUNK) {
+            freshChunks.increment(key);
+        }
     }
 
     private void markAllStale() {
@@ -977,16 +1009,26 @@ public final class ClientWorld {
     private int[] serverStates(int x, int y, int z, long key, int now, long processed) {
         int cx = x >> 4;
         int cz = z >> 4;
-        if (unsettledChunks.containsKey(chunkKey(cx, cz))) {
-            return null;
+        long chunk = chunkKey(cx, cz);
+        // a chunk whose one waiting change is a load where the client could hold none: it holds that chunk or the empty one
+        boolean fresh = false;
+        if (unsettledChunks.containsKey(chunk)) {
+            if (unsettledChunks.get(chunk) != 1 || freshChunks.get(chunk) != 1) {
+                return null;
+            }
+            fresh = true;
         }
         for (View view : pendingViews) {
-            if (view.inRange(cx, cz) != storage.inRange(cx, cz)) {
+            // a view that has a fresh chunk out of range reads the empty chunk there, one of the states it may hold
+            if (view.inRange(cx, cz) != storage.inRange(cx, cz) && (!fresh || view.inRange(cx, cz))) {
                 return null;
             }
         }
         if (!unsettledBlocks.containsKey(key)) {
-            return new int[] {now};
+            return fresh && now != voidAir ? new int[] {voidAir, now} : new int[] {now};
+        }
+        if (fresh) {
+            return null; // a block changed in it since: the states before the change hold only once the chunk is
         }
         ArrayDeque<Integer> before = previousStates.get(key);
         if (before == null) {
@@ -3430,6 +3472,8 @@ public final class ClientWorld {
     private record Pending(long sequence, int kind, long key) {
         static final int BLOCK = 0;
         static final int CHUNK = 1;
+        /** A load of a chunk the client could hold none of before it ({@link #fresh}). */
+        static final int FRESH_CHUNK = 2;
     }
 
     private record View(long sequence, int centerX, int centerZ, int radius) {
@@ -3459,6 +3503,26 @@ public final class ClientWorld {
                 size = 0;
             }
             zeroCount = 0;
+        }
+
+        /** The count of {@code key}, 0 where absent. */
+        int get(long key) {
+            if (key == 0L) {
+                return zeroCount;
+            }
+            if (size == 0) {
+                return 0;
+            }
+            int mask = keys.length - 1;
+            for (int i = mix(key) & mask; ; i = (i + 1) & mask) {
+                int c = counts[i];
+                if (c == 0) {
+                    return 0;
+                }
+                if (keys[i] == key) {
+                    return c;
+                }
+            }
         }
 
         boolean containsKey(long key) {

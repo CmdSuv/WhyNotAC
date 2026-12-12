@@ -4259,6 +4259,12 @@ public final class MovementTracker {
         }
 
         @Override
+        public int[] possibleStates(int x, int y, int z) {
+            int state = world.settledBlockState(x, y, z);
+            return state != ClientWorld.UNKNOWN ? new int[] {state} : world.possibleStates(x, y, z);
+        }
+
+        @Override
         public boolean isLoaded(int chunkX, int chunkZ) {
             return world.isLoaded(chunkX, chunkZ) && world.settled(chunkX << 4, world.minY(), chunkZ << 4);
         }

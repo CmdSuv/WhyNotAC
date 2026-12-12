@@ -21,6 +21,7 @@ class UnheldChunkTest {
     private static final int STONE = STATES.firstStateOf("minecraft:stone");
     private static final int AIR = STATES.firstStateOf("minecraft:air");
     private static final int VOID_AIR = STATES.firstStateOf("minecraft:void_air");
+    private static final int ICE = STATES.firstStateOf("minecraft:ice");
     private static final int WATER = STATES.firstStateOf("minecraft:water"); // level=0: a source
     private static final PlayerState.Keys NONE = new PlayerState.Keys(false, false, false, false, false, false, false);
     private static final OnFoot.Conditions VANILLA = new OnFoot.Conditions(true, OnFoot.DEFAULT_SPRINT_WINDOW, false, OnFoot.Speed.VANILLA,
@@ -74,6 +75,90 @@ class UnheldChunkTest {
         assertTrue(beside.touching(), "in the source");
         assertEquals((double) (64 + 8.0F / 9.0F) - (64.0 + 0.001), beside.height(), "a source's height above the deflated box's bottom");
         assertEquals(held, beside, "its empty chunk's void air flows the water as the air of a held chunk would");
+    }
+
+    /**
+     * Stone below y 64 and air above; chunk (1, 0) as the client holds it ({@code beyond}: 0 loaded, 1 none, 2 one it may
+     * not have processed yet, which WhyNotAC knows as either: its own blocks or the empty chunk's void air).
+     */
+    private static Colliders.World ground(int beyond) {
+        return ground(beyond, STONE);
+    }
+
+    /** As {@link #ground(int)}, chunk (1, 0) {@code floor} below y 64. */
+    private static Colliders.World ground(int beyond, int floor) {
+        return new Colliders.World() {
+            @Override
+            public BlockStates states() {
+                return STATES;
+            }
+
+            private boolean inBeyond(int x, int z) {
+                return x >> 4 == 1 && z >> 4 == 0;
+            }
+
+            /** As the tracker's view: unknown but where each state it may hold moves the player alike. */
+            @Override
+            public int blockState(int x, int y, int z) {
+                if (inBeyond(x, z) && beyond == 1) {
+                    return VOID_AIR;
+                }
+                int[] possible = possibleStates(x, y, z);
+                if (possible != null) {
+                    return OnFoot.sameForMovement(STATES, possible) ? possible[possible.length - 1] : ClientWorld.UNKNOWN;
+                }
+                return y < 64 ? inBeyond(x, z) ? floor : STONE : AIR;
+            }
+
+            @Override
+            public int[] possibleStates(int x, int y, int z) {
+                return inBeyond(x, z) && beyond == 2 ? new int[] {VOID_AIR, y < 64 ? floor : AIR} : null;
+            }
+
+            @Override
+            public boolean isLoaded(int chunkX, int chunkZ) {
+                return !(chunkX == 1 && chunkZ == 0) || beyond == 0;
+            }
+        };
+    }
+
+    private static PlayerState state(double x, double y, double z, Vec3d delta, boolean onGround) {
+        return new PlayerState(x, y, z, delta, 0.0F, 0.0F, onGround, false, false, false, false, 0.0, false, false, false,
+                PlayerState.Pose.STANDING, NONE, 0, 0, 0, null, false, Vec3d.ZERO, false, false, false, false);
+    }
+
+    @Test
+    void standingStillInAChunkTheClientMayNotHaveProcessedMovesAsInEither() throws Colliders.Unknown {
+        // its ground carried over a teleport: the friction below is read, the same 0.6 for stone and void air
+        PlayerState start = state(24.5, 64.0, 0.5, Vec3d.ZERO, true);
+        PlayerState either = OnFoot.tick(start, NONE, ground(2), VANILLA);
+        assertEquals(OnFoot.tick(start, NONE, ground(0), VANILLA), either);
+        assertEquals(OnFoot.tick(start, NONE, ground(1), VANILLA), either);
+    }
+
+    @Test
+    void aCellTheClientMayHoldStoneOrVoidAirInCountsOnlyWhereTheStoneWouldMeetTheBox() throws Colliders.Unknown {
+        Colliders.World either = ground(2);
+        // the stone below and beside a player standing on it never meets its box: no collision whichever the client holds
+        assertTrue(Colliders.noCollision(either, null, PlayerState.Pose.STANDING.box(24.5, 64.0, 0.5).inflate(-1.0E-7, -1.0E-7, -1.0E-7)));
+        // sunk into it, the stone would
+        assertThrows(Colliders.Unknown.class, () -> Colliders.noCollision(either, null, PlayerState.Pose.STANDING.box(24.5, 63.9, 0.5)));
+    }
+
+    @Test
+    void standingOnIceTheClientMayNotHaveProcessedIsNotKnown() throws Colliders.Unknown {
+        // its friction (0.98) is not void air's (0.6): the tick would slide differently
+        PlayerState start = state(24.5, 64.0, 0.5, new Vec3d(0.1, 0.0, 0.0), true);
+        OnFoot.tick(start, NONE, ground(0, ICE), VANILLA);
+        assertThrows(Colliders.Unknown.class, () -> OnFoot.tick(start, NONE, ground(2, ICE), VANILLA));
+    }
+
+    @Test
+    void fallingOntoAChunkTheClientMayNotHaveProcessedIsNotKnown() throws Colliders.Unknown {
+        PlayerState start = state(24.5, 64.3, 0.5, new Vec3d(0.0, -0.5, 0.0), false); // lands on its stone, or falls on through it
+        assertEquals(64.0, OnFoot.tick(start, NONE, ground(0), VANILLA).y());
+        assertTrue(OnFoot.tick(start, NONE, ground(1), VANILLA).y() < 64.0);
+        assertThrows(Colliders.Unknown.class, () -> OnFoot.tick(start, NONE, ground(2), VANILLA));
     }
 
     @Test

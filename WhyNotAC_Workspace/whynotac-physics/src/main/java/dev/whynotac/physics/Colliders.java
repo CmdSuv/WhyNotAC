@@ -29,6 +29,14 @@ public final class Colliders {
         boolean isLoaded(int chunkX, int chunkZ);
 
         /**
+         * Every state the client may hold at a block {@link #blockState} reads as unknown, where which one it holds is
+         * not known but each of them is; null where they are not known either.
+         */
+        default int[] possibleStates(int x, int y, int z) {
+            return null;
+        }
+
+        /**
          * The level's {@code gameplay/fast_lava} ({@code environmentAttributes().getDimensionValue}): lava's current pushes
          * 0.007 rather than 0.0023333333333333335. Null when not known.
          */
@@ -126,6 +134,52 @@ public final class Colliders {
         return best;
     }
 
+    /**
+     * True if no state given adds a shape at this cell of {@link #blocks} (type 1 a face, 2 an edge of the range), each
+     * decided as it does without reading anything else of the world: not suffocating where only those count, a static shape
+     * that is empty, inside its cell on a face, on an edge or apart from the box (not offset), a special shape inside its
+     * cell on a face (a static one) or on an edge (but a moving piston). False for none given.
+     */
+    private static boolean skippedByEach(BlockStates states, int[] possible, int type, boolean onlySuffocating, Box box, int x, int y, int z) {
+        if (possible == null || possible.length == 0) {
+            return false;
+        }
+        for (int s : possible) {
+            if (s == ClientWorld.UNKNOWN || !states.isValid(s)) {
+                return false;
+            }
+            int flags = states.flags(s);
+            boolean suffocating = (flags & BlockStates.SUFFOCATING) != 0;
+            boolean skipped;
+            if ((flags & (BlockStates.DYNAMIC_SHAPE | BlockStates.CONTEXTUAL_COLLISION)) == 0) {
+                Shape shape = states.collisionShape(s);
+                skipped = onlySuffocating && !suffocating || shape.isEmpty() || type == 1 && states.collisionInCell(s) || type == 2;
+                if (!skipped) {
+                    if ((flags & BlockStates.OFFSET) != 0) {
+                        return false;
+                    }
+                    skipped = (flags & BlockStates.FULL_BLOCK) != 0 || shape == FULL_BLOCK ? !box.intersects(x, y, z, x + 1.0, y + 1.0, z + 1.0)
+                            : !VoxelCollisions.overlaps(Voxels.moved(shape, x, y, z), VoxelCollisions.create(box));
+                }
+            } else {
+                boolean dynamic = (flags & BlockStates.DYNAMIC_SHAPE) != 0;
+                String block = states.block(s);
+                if (onlySuffocating && block.equals(POWDER_SNOW)) {
+                    skipped = true;
+                } else if (onlySuffocating && dynamic && !block.equals(SCAFFOLDING)) {
+                    skipped = false; // whether it suffocates depends on the world
+                } else {
+                    skipped = onlySuffocating && !suffocating || type == 1 && !dynamic && states.collisionInCell(s)
+                            || type == 2 && !block.equals("minecraft:moving_piston");
+                }
+            }
+            if (!skipped) {
+                return false;
+            }
+        }
+        return true;
+    }
+
     /** {@code Level.getBlockCollisions(player, box)}: {@code BlockCollisions}, cell by cell in {@code Cursor3D} order. */
     static void blocks(World world, Context context, Box box, List<Voxels> out) throws Unknown {
         blocks(world, context, box, out, null);
@@ -157,6 +211,9 @@ public final class Colliders {
                     }
                     int state = world.blockState(x, y, z);
                     if (state == ClientWorld.UNKNOWN) {
+                        if (skippedByEach(states, world.possibleStates(x, y, z), type, onlySuffocating, box, x, y, z)) {
+                            continue; // whichever the client holds, the cell adds no shape
+                        }
                         throw new Unknown("unknown block at " + x + " " + y + " " + z);
                     }
                     int flags = states.flags(state);

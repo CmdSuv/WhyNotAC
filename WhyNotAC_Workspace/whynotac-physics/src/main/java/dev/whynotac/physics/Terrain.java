@@ -249,6 +249,40 @@ final class Terrain {
         return new BlockPos(Colliders.floor(x), Colliders.floor(y - offset), Colliders.floor(z));
     }
 
+    /** A block property read as a float ({@code BlockStates::friction}, {@code ::speedFactor}, {@code ::jumpFactor}). */
+    interface FloatProperty {
+        float of(BlockStates states, int state);
+    }
+
+    /**
+     * A property of the block at a position where nothing else of it is read: where which state the client holds is not
+     * known but each it may hold is ({@link Colliders.World#possibleStates}), theirs when they all have the same.
+     */
+    static float property(Colliders.World world, BlockPos pos, FloatProperty property) throws Colliders.Unknown {
+        BlockStates states = world.states();
+        int s = world.blockState(pos.x(), pos.y(), pos.z());
+        if (s != dev.whynotac.world.ClientWorld.UNKNOWN) {
+            return property.of(states, s);
+        }
+        int[] possible = world.possibleStates(pos.x(), pos.y(), pos.z());
+        if (possible == null || possible.length == 0) {
+            throw new Colliders.Unknown("unknown block at " + pos);
+        }
+        int bits = 0;
+        for (int i = 0; i < possible.length; i++) {
+            int p = possible[i];
+            if (p == dev.whynotac.world.ClientWorld.UNKNOWN || !states.isValid(p)) {
+                throw new Colliders.Unknown("unknown block at " + pos);
+            }
+            int b = Float.floatToIntBits(property.of(states, p));
+            if (i > 0 && b != bits) {
+                throw new Colliders.Unknown("unknown block at " + pos);
+            }
+            bits = b;
+        }
+        return Float.intBitsToFloat(bits);
+    }
+
     /** {@code Entity.getBlockSpeedFactor}: the block at the position, else (but in water) the one below that affects movement. */
     static float blockSpeedFactor(Colliders.World world, BlockPos support, double x, double y, double z) throws Colliders.Unknown {
         BlockStates states = world.states();
@@ -256,7 +290,7 @@ final class Terrain {
         float factor = states.speedFactor(feet);
         String block = states.block(feet);
         if (!block.equals("minecraft:water") && !block.equals("minecraft:bubble_column")) {
-            return factor == 1.0 ? states.speedFactor(state(world, onPos(world, support, x, y, z, 0.500001F))) : factor;
+            return factor == 1.0 ? property(world, onPos(world, support, x, y, z, 0.500001F), BlockStates::speedFactor) : factor;
         }
         return factor;
     }
