@@ -3152,6 +3152,24 @@ class MovementCheckTest {
     }
 
     @org.junit.jupiter.params.ParameterizedTest
+    @org.junit.jupiter.params.provider.CsvSource({"1.0,EXPLAINED", "0.985,UNEXPLAINED"})
+    void aKnockbackTakesUpALostPlayerStandingAtTheEdgeOfGroundOverWater(double horizontal, MovementTracker.Outcome expected)
+            throws Exception {
+        loseWithAFinding();
+        // The ground block its footprint reaches into on the side away from its centre becomes water, under the feet
+        int bx = (int) Math.floor(player.x());
+        double frac = player.x() - bx;
+        int side = frac < 0.5 ? bx - 1 : bx + 1;
+        assertTrue(Math.min(frac, 1.0 - frac) < 0.3, "the footprint reaches the neighbouring block: " + player.x());
+        place(side, (int) Math.floor(player.y()) - 1, (int) Math.floor(player.z()), STATES.stateOf("minecraft:water", "level=0"));
+        ticks(3, NONE, 30.0F);
+        MovementTracker.Tick hit = knockback(new Vec3d(0.4, 0.36, -0.2), horizontal, 1.0);
+        assertEquals(1L, tracker.knockbackAnchors(), String.valueOf(hit));
+        assertEquals(expected, hit.outcome(), String.valueOf(hit));
+        assertEquals(expected == MovementTracker.Outcome.UNEXPLAINED ? 1 : 0, evidence.size(), String.valueOf(evidence));
+    }
+
+    @org.junit.jupiter.params.ParameterizedTest
     @org.junit.jupiter.params.provider.CsvSource({"1.0,EXPLAINED", "0.99,UNEXPLAINED"})
     void aKnockbackTakesUpALostPlayerWalkingFromThePositionItSentInItsLastTick(double horizontal, MovementTracker.Outcome expected)
             throws Exception {

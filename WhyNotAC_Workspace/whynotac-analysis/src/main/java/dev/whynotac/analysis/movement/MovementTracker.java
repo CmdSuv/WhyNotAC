@@ -310,6 +310,7 @@ public final class MovementTracker {
     private PlayerState.Keys currentKeys = PlayerState.Keys.NONE;
     private int keylessTicks;
     private long lastPositionTick = Long.MIN_VALUE;
+    private long previousPositionTick = Long.MIN_VALUE;
     private long lastPositionSequence = Long.MIN_VALUE;
     private double lastX;
     private double lastY;
@@ -3843,10 +3844,12 @@ public final class MovementTracker {
      * its vertical move meets the ground. The flags: on the ground, no horizontal collision (so no minor one), a vertical
      * collision below (the ground flag is that), no fall distance ({@code checkFallDamage} resets it);</li>
      * <li>its last keys, sprinting and rotation, sent and known; not sneaking, so standing ({@code updatePlayerPose}) in a
-     * box that fits ({@link OnFoot#cleanTeleportSpace});</li>
+     * box that fits ({@link OnFoot#standingFits});</li>
      * <li>its last tick's moves stayed within the boxes at the two last positions it sent (the client is within
      * {@code 2.0E-4} of the last it sent), or at the one it stood still at, where no fluid, climbable, trapdoor or block
-     * acting on what moves inside it is ({@link OnFoot#plainRegion}): no water, stuck speed or powder snow; the
+     * acting on what moves inside it is from the lowest its feet were up ({@link OnFoot#plainRegion}; vanilla's fluid
+     * test deflates the box by {@code 0.001}, the inside-block test by {@code 1.0E-5}, and climbing reads the block at the
+     * feet, so water under the ground it stands on plays no part): no water, stuck speed or powder snow; the
      * supporting block is the one under the box ({@link OnFoot#groundSupport});</li>
      * <li>branched: the sprinting modifier's presence, each use the hands may have going on ({@link #usesAtAnchor}),
      * {@code noJumpDelay} (0 to 10 where the last tick may have jumped: its jump key, or an auto-jump set the tick before
@@ -3933,7 +3936,12 @@ public final class MovementTracker {
         try {
             // pushes change only the motion, which the packet replaced; this tick's are followed (tracked)
             view.check(path.minX(), path.minY(), path.minZ(), path.maxX(), path.maxY(), path.maxZ(), false);
-            if (!OnFoot.cleanTeleportSpace(x, y, z, view, base.border().collision(), leatherBoots) || !OnFoot.plainRegion(path, view)) {
+            // From the lowest the feet were in the last tick up: below them nothing acts on the player (the fluid test
+            // deflates its box by 0.001, the inside-block test by 1.0E-5, climbing reads the block at the feet). The
+            // client is at the position it sent at the end of a tick that sent one, else within 2.0E-4 of the last
+            double lowest = !sentLast ? y : Math.min(y, previousPositionTick == number - 2 ? twoBack.y() : twoBack.y() - 2.0E-4);
+            Box region = Box.of(path.minX(), lowest, path.minZ(), path.maxX(), path.maxY(), path.maxZ());
+            if (!OnFoot.standingFits(x, y, z, view, base.border().collision(), leatherBoots) || !OnFoot.plainRegion(region, view)) {
                 return null;
             }
             support = OnFoot.groundSupport(x, y, z, view, base.border().collision(), leatherBoots);
@@ -4428,6 +4436,7 @@ public final class MovementTracker {
         if (move != null) {
             groundedSincePosition = (move.hasPosition() || groundedSincePosition) && move.onGround() && !move.horizontalCollision();
             if (move.hasPosition()) {
+                previousPositionTick = lastPositionTick;
                 lastPositionTick = number;
                 lastPositionSequence = end.sequence();
                 lastX = move.x();

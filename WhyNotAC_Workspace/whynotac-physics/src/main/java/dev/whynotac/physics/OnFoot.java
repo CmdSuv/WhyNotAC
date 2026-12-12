@@ -354,6 +354,17 @@ public final class OnFoot {
      */
     public static boolean cleanTeleportSpace(double x, double y, double z, Colliders.World world, Border border, Boolean leatherBoots)
             throws Colliders.Unknown {
+        return standingFits(x, y, z, world, border, leatherBoots)
+                && plainRegion(PlayerState.Pose.STANDING.box(x, y, z).inflate(0.01, 0.01, 0.01), world);
+    }
+
+    /**
+     * The fit part of {@link #cleanTeleportSpace}: no block collision for the standing box at {@code (x, y, z)} in either
+     * shift state, and no suffocating block in the corner columns ({@code LocalPlayer.suffocatesAt}), so the player keeps
+     * standing there ({@code updatePlayerPose}) and nothing pushes it out.
+     */
+    public static boolean standingFits(double x, double y, double z, Colliders.World world, Border border, Boolean leatherBoots)
+            throws Colliders.Unknown {
         Box standing = PlayerState.Pose.STANDING.box(x, y, z);
         Box deflated = standing.inflate(-1.0E-7, -1.0E-7, -1.0E-7);
         Colliders.Context ctx = new Colliders.Context(y, false, x, z, border, Double.NaN, leatherBoots);
@@ -371,7 +382,7 @@ public final class OnFoot {
                 return false;
             }
         }
-        return plainRegion(standing.inflate(0.01, 0.01, 0.01), world);
+        return true;
     }
 
     /**

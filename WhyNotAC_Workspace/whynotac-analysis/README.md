@@ -326,12 +326,14 @@ saati birlikte yanlışsa bu görülmez. Değer `/whynotac stats`'ta `serverCloc
   verisi, başka varlıkların kaldırılması) hareketi bütünüyle değiştirir. Konum client'ın son tikinde gönderdiği (ya da
   tuşsuz, yerde, çarpışmasız, konum göndermeden durduğu tiklerden önceki son gönderdiği: öyle bir tik oyuncuyu hiç
   kıpırdatmaz, `0.003` altı hareket sıfırlanır, üstü konum gönderirdi), bayraklar gönderdikleri (yerde, yatay çarpışma
-  yok), son tikin hareketi iki son gönderilen konumun kutuları içinde ve orada sıvı, tırmanılan blok, tuzak kapısı ya da
-  içinden geçeni etkileyen blok yok (`OnFoot.plainRegion`), destek bloğu kutunun altındaki (`OnFoot.groundSupport`).
+  yok), son tikin hareketi iki son gönderilen konumun kutuları içinde ve orada, ayakların en alçak olduğu yerden yukarı,
+  sıvı, tırmanılan blok, tuzak kapısı ya da içinden geçeni etkileyen blok yok (`OnFoot.plainRegion`; vanilla sıvı
+  testi kutuyu `0.001`, içinden geçme testi `1.0E-5` küçültür, tırmanma ayaktaki bloğa bakar: üstünde durulan zeminin
+  altındaki su etkisizdir), destek bloğu kutunun altındaki (`OnFoot.groundSupport`).
   Koşma niteliği, ellerin olası kullanımları, `noJumpDelay`, `autoJumpTime` ve `sprintTriggerTime` dallanır (en çok
   `MAX_HYPOTHESES`). Knockback'in kendi tiki izlenen bir tik gibi denetlenir: hareketin yalnızca bir kısmını uygulayan
-  client (`0.985` yatay da) o tikte bulunur. Gerçek bir hileli kayıtta (Prestige velocity, yatay `%88..%99.5`) 29
-  gözlemlenebilir vuruşun 27'sinde bulgu; aynı oturumun hilesiz vuruşları (28) ve dürüst kayıtlardaki 79 vuruş
+  client (`0.985` yatay da) o tikte bulunur. Gerçek bir hileli kayıtta (Prestige velocity, yatay `%88..%99.5`) hile
+  açıkken 30 vuruşta bulgu (köşeye takılıp hilenin fark yaratmadığı vuruş açıklandı, duvara çarpan çapalanmadı); aynı oturumun hilesiz vuruşları (28) ve dürüst kayıtlardaki 79 vuruş
   izlenirken gölgede denenen çapayla hep açıklandı.
 - **Süzülme:** client `START_FALL_FLYING`'i tam olarak `tryToStartFallFlying` başardığında gönderir; paket varsa adım
   bir süzülme eşyasıyla, yoksa eşyasız çalışır (envanter gerekmez). Paket tikte birden çoksa, ya da paket
