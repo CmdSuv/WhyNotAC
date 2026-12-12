@@ -608,9 +608,12 @@ def main():
             client.send(PLAY_S_SET_CARRIED_ITEM, struct.pack(">h", 0 if tick < WALL_VIOLATION_TICK else 2))
         # Inventory, once the given items arrived: select hotbar slot 2 (the stick), then move the sword from hotbar 0
         # to hotbar 4 with two clicks, each listing the slots it changed as the vanilla client hashes them. As the
-        # client: the hotbar slot goes out at the tick's start, the clicks between ticks, both before the movement.
+        # client: the hotbar slot goes out at the tick's start, the clicks between ticks, both before the movement. Not
+        # in a tick this loop attacked in: its attacks went out first, and the vanilla client never changes the main hand
+        # after an attack in the same tick (action-grammar).
         clicked_this_tick = False
-        if inventory_step == 0 and client.slots.get(36, (0, 0))[1] == ITEM_DIAMOND_SWORD and client.slots.get(38, (0, 0))[1] == ITEM_STICK:
+        if (inventory_step == 0 and client.slots.get(36, (0, 0))[1] == ITEM_DIAMOND_SWORD and client.slots.get(38, (0, 0))[1] == ITEM_STICK
+                and not (attacks and attacks[-1]["tick"] == tick)):
             client.send(PLAY_S_SET_CARRIED_ITEM, struct.pack(">h", 2))
             inventory_step = 1
         elif inventory_step == 1:

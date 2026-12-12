@@ -19,8 +19,8 @@ import java.util.TreeMap;
 
 /**
  * Action grammar (P-M): the vanilla 1.21.11 client acts (attacks, uses items, digs, drops, swaps hands, picks a
- * hotbar slot) early in its tick, before its movement, swings right after an attack, and neither acts nor walks while a
- * menu covers its screen.
+ * hotbar slot) early in its tick, before its movement, swings right after an attack, keeps the main hand it attacked
+ * with until the tick ends, and neither acts nor walks while a menu covers its screen.
  *
  * <p>Soundness (decompiled 1.21.11 client):
  * <ul>
@@ -38,6 +38,16 @@ import java.util.TreeMap;
  *       {@code LocalPlayer.tick} (riding too) sends the tick's movement packet, and ends with
  *       {@code ServerboundClientTickEndPacket}. Packet handlers (teleport, rotation and vehicle-teleport replies)
  *       run before the frame's ticks.</li>
+ *   <li>The ATTACK and the STAB come only from {@code MultiPlayerGameMode.attack} and {@code piercingAttack}, both
+ *       called only from {@code startAttack}, which only {@code handleKeybinds} calls, after its hotbar keys
+ *       ({@code Inventory.setSelectedSlot}) and its swap key (SWAP_ITEM_WITH_OFFHAND), with no way back to either;
+ *       both first run {@code ensureHasSentCarriedItem}, which sends the hotbar slot only when the selected one
+ *       differs from the last it sent. On the client nothing else sets the selected slot within a tick: the scroll
+ *       wheel ({@code MouseHandler.onScroll}) runs from input callbacks between ticks, {@code handleSetHeldSlot} is a
+ *       packet handler, and the other callers ({@code Inventory.replaceWith}, {@code pickSlot}, {@code addAndPickItem},
+ *       {@code Player}'s load) are the server's. {@code Minecraft.tick} sends {@code ServerboundClientTickEndPacket}
+ *       in every tick with a level and a connection that is not paused (only a singleplayer game pauses), with no
+ *       return between {@code handleKeybinds} and it.</li>
  *   <li>After the ATTACK, {@code startAttack} swings the main hand unless {@code player.isSpectator()}; after the
  *       STAB always. {@code LocalPlayer.swing} sends {@code ServerboundSwingPacket}. In between only
  *       {@code Player.attack} runs, which sends nothing. The client's network thread answers keep-alives and chunk
@@ -52,7 +62,11 @@ import java.util.TreeMap;
  *       handled could explain ({@link MoveReplies}, the tick-framing allowances);</li>
  *   <li>while a menu the server opened is certainly on the client's screen ({@link MenuScreen}), none of these actions
  *       (the hotbar slot aside: the tick's start sends it under a screen too) and no movement key (forward, backward,
- *       left, right; jump, sneak and sprint aside, which auto-jump and the toggle options may hold).</li>
+ *       left, right; jump, sneak and sprint aside, which auto-jump and the toggle options may hold);</li>
+ *   <li>after an ATTACK or a STAB, neither the hotbar slot nor SWAP_ITEM_WITH_OFFHAND comes before the tick's
+ *       {@code ClientTickEnd}: the main hand an attack was judged with stays the one shown (an attribute swap hits
+ *       with one item and holds another). Starting to dig is no such point: {@code startDestroyBlock} does not send
+ *       the slot, so a later {@code continueDestroyBlock} in the tick may.</li>
  * </ol>
  * Each rule is judged as packets arrive. The second needs the tick's start, so it waits for a first
  * ClientTickEnd. A modified client is proven, not a cheat: a mod may reorder these packets too.
@@ -63,11 +77,12 @@ import java.util.TreeMap;
 public final class ActionGrammarCheck implements TimelineListener {
 
     public static final String ID = "action-grammar";
-    public static final int VERSION = 1;
+    public static final int VERSION = 2;
     static final long REPORT_INTERVAL_NANOS = 1_000_000_000L;
     static final String NO_SWING = "attacksWithoutSwing";
     static final String AFTER_MOVEMENT = "actionsAfterMovement";
     static final String IN_MENU = "actionsInMenu";
+    static final String HAND_AFTER_ATTACK = "mainHandChangesAfterAttack";
 
     private static final PlayerSession.AttachmentKey STATE = new PlayerSession.AttachmentKey();
 
@@ -91,6 +106,11 @@ public final class ActionGrammarCheck implements TimelineListener {
         long swingDue = Long.MIN_VALUE;
         long swingDueNanos;
         String swingFor;
+        /** The tick's first attack or stab: the main hand stays until the tick ends (none in this tick: MIN_VALUE). */
+        long attacked = Long.MIN_VALUE;
+        long attackedNanos;
+        String attackedFor;
+        long handAfterAttack;
         long lastReportNanos = Long.MIN_VALUE;
         final MenuScreen menu;
         long withoutSwing;
@@ -164,6 +184,7 @@ public final class ActionGrammarCheck implements TimelineListener {
                 state.tickStart = in.sequence();
                 state.tickStartNanos = in.nanoTime();
                 state.ownMove = Long.MIN_VALUE;
+                state.attacked = Long.MIN_VALUE;
             }
             default -> {
                 String action = action(packet);
@@ -179,9 +200,21 @@ public final class ActionGrammarCheck implements TimelineListener {
                     report(session, state, state.tickStart, state.tickStartNanos, in,
                             action + " after the tick's own movement packet (" + state.ownMove + ")");
                 }
+                boolean handChange = packet instanceof ServerboundPacket.SetCarriedItem
+                        || packet instanceof ServerboundPacket.PlayerAction swap && swap.action() == ServerboundPacket.PlayerAction.Action.SWAP_ITEM_WITH_OFFHAND;
+                if (handChange && state.attacked != Long.MIN_VALUE) {
+                    state.handAfterAttack++;
+                    report(session, state, state.attacked, state.attackedNanos, in,
+                            action + " after the " + state.attackedFor + " in the same client tick (" + state.attacked + ")");
+                }
                 boolean attack = packet instanceof ServerboundPacket.InteractEntity interact
                         && interact.kind() == ServerboundPacket.InteractEntity.Kind.ATTACK;
                 boolean stab = packet instanceof ServerboundPacket.PlayerAction a && a.action() == ServerboundPacket.PlayerAction.Action.STAB;
+                if ((attack || stab) && state.attacked == Long.MIN_VALUE) {
+                    state.attacked = in.sequence();
+                    state.attackedNanos = in.nanoTime();
+                    state.attackedFor = action;
+                }
                 if (stab || attack && !replicas.self().self(session).mayBeSpectator()) {
                     state.swingDue = in.sequence();
                     state.swingDueNanos = in.nanoTime();
@@ -238,6 +271,8 @@ public final class ActionGrammarCheck implements TimelineListener {
         details.put(NO_SWING, Long.toString(state.withoutSwing));
         details.put(AFTER_MOVEMENT, Long.toString(state.afterMovement));
         details.put(IN_MENU, Long.toString(state.inMenu));
+        details.put(HAND_AFTER_ATTACK, Long.toString(state.handAfterAttack));
+        state.handAfterAttack = 0;
         state.withoutSwing = 0;
         state.afterMovement = 0;
         state.inMenu = 0;

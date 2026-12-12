@@ -14,7 +14,7 @@ bilgi sınırı** ile birlikte `Evidence` üreten dedektörler. Cezalandırmaz.
 | `break-time` | P-M | Vanilla client'ın kırma ilerlemesinin izin verdiğinden erken `STOP_DESTROY_BLOCK` (hızlı kırma): her çarpanın client'ın tutabileceği en büyük değeriyle bile float toplamı 1'e ulaşmamışken |
 | `prediction-sequence` | P-M | Vanilla client'ın numaralamadığı blok eylemi: tahmin edilen paket (`START`/`STOP_DESTROY_BLOCK`, `UseItemOn`, `UseItem`) bir öncekinin ardından gelen numarayı ya da yeni bir dünyada 1'i taşımıyor (bir modülün kendi kurup gönderdiği paket); tahmin edilmeyen eylem (iptal, atma, bırakma) 0 dışında numara taşıyor |
 | `attack-aim` | P-M | Tikin bakışının kutusuyla hiç kesişemeyeceği bir varlığa saldırı (bakmadan vuran ya da tek bakışla birden çok varlığa vuran client) ya da bakışın ancak onu kesin durduran bir bloğun ardında değdiği varlığa saldırı (duvar arkasından vuran client) |
-| `action-grammar` | P-M | Ardından ana elin sallanması gelmeyen saldırı; tikin kendi hareket paketinden sonra gelen saldırı, eşya kullanma, blok kırma ya da hotbar seçimi; sunucunun açtığı bir menü ekrandayken eylem ya da yürüme tuşu |
+| `action-grammar` | P-M | Ardından ana elin sallanması gelmeyen saldırı; tikin kendi hareket paketinden sonra gelen saldırı, eşya kullanma, blok kırma ya da hotbar seçimi; sunucunun açtığı bir menü ekrandayken eylem ya da yürüme tuşu; saldırı ya da dürtmeden sonra aynı tikte hotbar seçimi ya da el değiştirme (mace swap / attribute swap) |
 | `packet-bounds` | P-M | Protokol yapısal sınır ihlalleri (v4: `non-finite-movement`: `NaN`/`±Infinity` hareket/araç/kullanım paketi; `invalid-pitch`: sunucu dışı `|pitch| > 90°`; `invalid-hotbar-slot` & `duplicate-hotbar-slot`: `0..8` dışı veya ardışık tekrarlı hotbar seçimi; `self-interaction`: kendi `selfId` varlığına saldırı/etkileşim; `invalid-block-cursor`: blok outline zarfı `[-1, 2]` dışı `UseItemOn`; `invalid-container-slot`/`swap`/`button`: geçersiz `ContainerClick` yuva/tuşları; `command-entity-mismatch`/`invalid-command-data`/`invalid-chunk-batch-rate`) |
 | `movement` | P-M | Yaya hareket: hiçbir vanilla client'ın gönderemeyeceği konum, bayrak ya da koşma/girdi paketi; eşya kullanırken saldırı, etkileşim ya da yeni kullanım |
 | `click-pattern` | S | Savaş tıklama istatistikleri (`RunningMoments`, `ClientTickEnd` çerçevelemesi): kazı/kullanım/dürtme hariç sürekli yüksek CPS (`sustained-cps`), sıfıra yakın tik varyansı (`constant-interval`), sabit milisaniyeli dönem-2/3 donanım makrosu (`macro-periodicity`); ceza vermez |
@@ -73,6 +73,20 @@ saati birlikte yanlışsa bu görülmez. Değer `/whynotac stats`'ta `serverCloc
   (hareketten sonra saldıran ya da blok koyan, yani "post" sırasıyla çalışan bir client). Işınlama, döndürme ve varlık
   ışınlaması yanıtları tick-framing'in haklarıyla (`MoveReplies`) ayrılır. İkinci kural tikin başlangıcını ister: ilk
   `ClientTickEnd`'den önce iddia yoktur. Bu build'in tanımadığı bir `PlayerAction` iddia dışıdır.
+- **Saldırdığı elle tikin sonuna kadar (mace swap / attribute swap):** saldırıyı (`ATTACK`) ve dürtmeyi (`STAB`)
+  yalnızca `MultiPlayerGameMode.attack` ve `piercingAttack` gönderir. İkisini yalnızca `startAttack` çağırır, onu da
+  yalnızca `handleKeybinds`, hotbar tuşlarından (`Inventory.setSelectedSlot`) ve el değiştirme tuşundan
+  (`SWAP_ITEM_WITH_OFFHAND`) sonra çağırır; geri dönüş yoktur. İkisi de önce `ensureHasSentCarriedItem`'ı çalıştırır,
+  o da hotbar seçimini yalnızca seçili slot son gönderdiğinden farklıysa gönderir. Client'ta seçili slotu tik içinde
+  başka hiçbir şey değiştirmez: fare tekerleği (`MouseHandler.onScroll`) tikler arasındaki girdi geri çağrılarından,
+  `handleSetHeldSlot` bir paket işleyicisinden çalışır, diğer çağıranlar (`Inventory.replaceWith`, `pickSlot`,
+  `addAndPickItem`, `Player` yüklemesi) sunucunundur. `Minecraft.tick` dünyası ve bağlantısı olan, duraklatılmamış
+  (yalnızca tek oyunculu oyun duraklar) her tikte `ClientTickEnd` gönderir; `handleKeybinds` ile arasında dönüş yoktur.
+  Böylece saldırı ya da dürtmeden sonra, tikin `ClientTickEnd`'inden önce gelen hotbar seçimi ya da el değiştirme
+  kanıttır: saldırı bir eşyayla hesaplanır, elde başkası görünür. Blok kırmaya başlamak böyle bir nokta değildir:
+  `startDestroyBlock` slotu göndermez, tikin sonraki `continueDestroyBlock`'u gönderebilir. Çağrı sırası ve çağıranlar
+  1.21.11 client jar'ının bytecode'undan okundu; `verify_realclient.py` gerçek client'ın paketlerinde aynı kuralı
+  bağımsız olarak sınar.
 - **Menü ekrandayken (`MenuScreen`):** `handleOpenScreen` vanilla bir menü tipinin ekranını her zaman açar; ekran,
   client kendisi kapatana (her yolu `ContainerClose` gönderir: escape ya da envanter tuşu, hata ayıklama seçenekleri
   tuşu, portal, ekran altında ölüm) ya da sunucu onu kapatan veya örten bir şey gönderene (sandık kapatma, binek ekranı,

@@ -171,9 +171,10 @@ def main():
     # The action grammar, read independently of the action-grammar check: each attack is followed by the main hand's
     # swing (the network thread's keep-alive and chunk-batch answers aside), and every action handleKeybinds sends
     # comes before the tick's own movement packet (the reply right after a teleport's accept aside, and the replies to the
-    # rotations the server set; this session is sent no entity teleport).
+    # rotations the server set; this session is sent no entity teleport), and after an attack or a stab neither the
+    # hotbar slot nor the hand swap comes before the tick's end (the main hand an attack was judged with stays).
     keybind = ("InteractEntity", "UseItemOn", "UseItem", "SetCarriedItem", "PlayerAction")
-    attacks, actions, broken, due, moved, accepted = 0, {}, [], None, False, False
+    attacks, actions, broken, due, moved, accepted, hand_kept = 0, {}, [], None, False, False, None
     for i, p in enumerate(in_ticks):
         if p["type"] in ("KeepAlive", "ChunkBatchReceived"):
             continue
@@ -187,10 +188,15 @@ def main():
             accepted = False
         elif p["type"] == "ClientTickEnd":
             moved = False
+            hand_kept = None
         elif p["type"] in keybind and p.get("action") != "UNKNOWN":
             actions[p["type"]] = actions.get(p["type"], 0) + 1
             if moved:
                 broken.append((i, "after the tick's movement", p["type"]))
+            if hand_kept is not None and (p["type"] == "SetCarriedItem" or p.get("action") == "SWAP_ITEM_WITH_OFFHAND"):
+                broken.append((i, f"main hand changed after the attack at {hand_kept} in the same tick", p["type"]))
+            if hand_kept is None and (p["type"] == "InteractEntity" and p["kind"] == "ATTACK" or p.get("action") == "STAB"):
+                hand_kept = i
             if p["type"] == "InteractEntity" and p["kind"] == "ATTACK":
                 attacks += 1
                 due = i
@@ -247,7 +253,7 @@ def main():
     teleports = sum(1 for e in events if e["type"] == "Outbound" and e["packet"]["type"] == "TeleportEntity")
     check(attacks >= 2 and actions.get("UseItem", 0) >= 3 and actions.get("SetCarriedItem", 0) >= 3 and not broken and teleports == 0,
           f"the client's actions all came before its tick's movement, each of its {attacks} attacks followed by the main hand's swing "
-          f"({actions}): {broken}")
+          f"and its main hand kept until the tick ended ({actions}): {broken}")
     slots = [p["slot"] for p in inbound if p["type"] == "SetCarriedItem"]
     check(slots[-5:] == [1, 2, 0, 4, 0], f"hotbar keys 2, 3, 1, 5 (the drive) and 1 (the reach stage) selected slots 1, 2, 0, 4, 0: {slots}")
     clicks = [p for p in inbound if p["type"] == "ContainerClick"]

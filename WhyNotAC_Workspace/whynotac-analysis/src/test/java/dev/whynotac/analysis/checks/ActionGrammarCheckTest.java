@@ -153,6 +153,9 @@ class ActionGrammarCheckTest {
             if (t % 3 == 0) {
                 sync(); // the frame's packets first
             }
+            if (t % 13 == 0) {
+                otherActions(); // the tick's start and the keys before the attack ones: the hotbar slot, the hand swap
+            }
             if (t % 5 == 0) {
                 attack();
                 if (t % 10 == 0) {
@@ -171,13 +174,66 @@ class ActionGrammarCheckTest {
                 swing(); // a miss, or an attack the range component did not let through
             }
             if (t % 13 == 0) {
-                otherActions();
+                afterTheAttacks();
             }
             move();
             keepAlive();
             tickEnd();
         }
         assertEquals(List.of(), evidence);
+        assertEquals(List.of(), rejected);
+    }
+
+    /** What startUseItem and continueAttack may send after the tick's attacks: the hand stays, so no hotbar slot. */
+    private void afterTheAttacks() {
+        in(new ServerboundPacket.InteractEntity(TARGET, ServerboundPacket.InteractEntity.Kind.INTERACT, Hand.MAIN_HAND, null, false));
+        in(new ServerboundPacket.UseItemOn(Hand.MAIN_HAND, new BlockPosition(0, 63, 0), BlockFace.UP, new Vec3d(0.5, 64.0, 0.5), false, false, 4));
+        in(new ServerboundPacket.UseItem(Hand.MAIN_HAND, 5, 0F, 0F));
+        in(new ServerboundPacket.PlayerAction(ServerboundPacket.PlayerAction.Action.START_DESTROY_BLOCK, new BlockPosition(0, 63, 0), BlockFace.UP, 6));
+    }
+
+    @Test
+    void aMainHandChangedAfterAnAttackInTheSameTickIsProven() {
+        tickEnd();
+        in(new ServerboundPacket.SetCarriedItem(1)); // the mace, before the attack: the client's order
+        attack();
+        swing();
+        in(new ServerboundPacket.SetCarriedItem(0)); // the sword shown again while the mace hit
+        assertEquals(1, evidence.size());
+        Evidence e = evidence.getFirst();
+        assertEquals(ActionGrammarCheck.ID, e.check());
+        assertEquals(EvidenceClass.MODIFICATION_PROOF, e.evidenceClass());
+        assertTrue(e.summary().startsWith("hotbar selection after the attack on entity 20 in the same client tick"), e.summary());
+        assertEquals("1", e.details().get(ActionGrammarCheck.HAND_AFTER_ATTACK));
+        assertEquals("0", e.details().get(ActionGrammarCheck.NO_SWING));
+        assertEquals("0", e.details().get(ActionGrammarCheck.AFTER_MOVEMENT));
+        assertTrue(e.admissibility().admissible());
+        move();
+        tickEnd();
+        now += SECOND;
+        stab();
+        swing();
+        keepAlive();
+        in(new ServerboundPacket.PlayerAction(ServerboundPacket.PlayerAction.Action.SWAP_ITEM_WITH_OFFHAND, new BlockPosition(0, 0, 0), BlockFace.DOWN, 0));
+        assertEquals(2, evidence.size());
+        assertTrue(evidence.get(1).summary().startsWith("hand swap after the stab in the same client tick"), evidence.get(1).summary());
+        assertEquals("1", evidence.get(1).details().get(ActionGrammarCheck.HAND_AFTER_ATTACK));
+        move();
+        tickEnd();
+        now += SECOND;
+        // the next tick's start may change the hand again; and before the attacks, and with only uses after them, it may
+        attack();
+        swing();
+        move();
+        tickEnd();
+        in(new ServerboundPacket.SetCarriedItem(0));
+        in(new ServerboundPacket.PlayerAction(ServerboundPacket.PlayerAction.Action.SWAP_ITEM_WITH_OFFHAND, new BlockPosition(0, 0, 0), BlockFace.DOWN, 0));
+        attack();
+        swing();
+        afterTheAttacks();
+        move();
+        tickEnd();
+        assertEquals(2, evidence.size());
         assertEquals(List.of(), rejected);
     }
 
@@ -308,6 +364,8 @@ class ActionGrammarCheckTest {
         attack(); // so it may not have handled it yet
         swing();
         input(true, false, false, false);
+        move();
+        tickEnd();
         sync(); // now it has
         input(false, false, false, false); // its keys, released by setScreen
         input(false, true, true, true); // jump, sneak and sprint: not claimed
