@@ -36,8 +36,9 @@ import java.util.TreeMap;
  *   <li>spyglass in main or off hand ({@link ClientInventory#views()});</li>
  *   <li>large |yaw| where {@code Math.ulp(yaw)} degrades lattice resolution ({@code > 0.001});</li>
  *   <li>pitch near the ±90° clamp;</li>
- *   <li>cinematic camera / HiDPI fractional cursors / gamepads: {@code combat-lattice-break} activates only after a
- *       consistent discrete {@link MouseTurnModel} baseline has already been established outside combat.</li>
+ *   <li>cinematic camera / fractional cursors / gamepads: {@code combat-lattice-break} judges only a player whose own
+ *       turns show a discrete {@link MouseTurnModel} lattice, and not where they leave it whether a target is near or
+ *       not.</li>
  * </ul>
  *
  * <p>Signals:
@@ -46,8 +47,17 @@ import java.util.TreeMap;
  *       within 5° of the pre-attack orientation;</li>
  *   <li>{@code robotic-tracking}: sustained moving combat turns with near-zero angular speed variance
  *       ({@link RunningMoments#sampleStdDev()});</li>
- *   <li>{@code combat-lattice-break}: an established discrete mouse lattice that suddenly breaks specifically during
- *       combat attack windows;</li>
+ *   <li>{@code combat-lattice-break}: combat turns that are not whole mouse counts. A vanilla turn is a sum of frame
+ *       increments {@code (float) (counts * multiplier) * 0.15F}, so every client-driven change of yaw and pitch is a
+ *       whole number of the player's mouse step (to the floats' resolution); a turn an aim assist adds is not, and sits
+ *       on the step on both axes by chance about once in 300. The step is learned from the session's own turns (the
+ *       candidate most of them sit on) and taken where it explains {@link #LATTICE_ESTABLISH_FIT} of them, or of the
+ *       turns made with no entity within {@link #ALONE_RADIUS} blocks, then kept while it explains
+ *       {@link #LATTICE_KEEP_FIT} (an assist that turns toward any target near lowers the share; a fractional cursor,
+ *       cinematic camera or gamepad never shows a lattice). Reported at {@link #MIN_OFF_LATTICE_STEPS} turns off it,
+ *       and {@link #MIN_OFF_LATTICE_SHARE} of the turns, within {@link #OFF_LATTICE_WINDOW_TICKS} ticks of attacking,
+ *       unless those turns share a lattice of their own (a sensitivity change, which is adopted). Every turn of the
+ *       recorded vanilla sessions sat on the lattice; with an aim assist about one combat turn in eight did not;</li>
  *   <li>{@code target-lock}: the rotation follows the attacked target's direction (as the client sees the target,
  *       {@link ClientEntities}) with zero lag. Over {@link #LOCK_WINDOW} ticks the direction to the target's centre
  *       sweeps at least {@link #LOCK_MIN_MOTION} degrees and the rotation's tick-to-tick change misses the direction's
@@ -66,7 +76,7 @@ import java.util.TreeMap;
 public final class AimPatternCheck implements TimelineListener {
 
     public static final String ID = "aim-pattern";
-    public static final int VERSION = 4;
+    public static final int VERSION = 5;
     static final long REPORT_INTERVAL_NANOS = 1_000_000_000L;
 
     // Signal 1: hit-and-snapback
@@ -94,14 +104,30 @@ public final class AimPatternCheck implements TimelineListener {
     static final double MAX_ENTROPY_BITS = 1.05;
     static final int MIN_ENTROPY_ATTACKS = 3;
 
-    // Signal 3: combat-lattice-break (MouseTurnModel GCD baseline vs combat deviation)
-    static final int BASELINE_WINDOW = 20;
-    static final int MIN_BASELINE_MATCHES = 18;
-    static final int COMBAT_LATTICE_WINDOW = 15;
-    static final int MIN_COMBAT_LATTICE_BREAKS = 12;
+    // Signal 3: combat-lattice-break (combat turns off the player's own MouseTurnModel lattice)
     static final float MAX_LATTICE_ULP = 0.001F;
-    static final double MIN_STEP_DEG = 0.005;
-    static final double MAX_STEP_DEG = 1.5;
+    /** The step of sensitivity 0 and of sensitivity 1 ({@code (s * 0.6 + 0.2)^3 * 8 * 0.15}), with a little room. */
+    static final double MIN_LATTICE_STEP = 0.2 * 0.2 * 0.2 * 8.0 * 0.15 * 0.99;
+    static final double MAX_LATTICE_STEP = 0.8 * 0.8 * 0.8 * 8.0 * 0.15 * 1.01;
+    static final int LATTICE_HISTORY = 200;
+    static final int LATTICE_MIN_STEPS = 24;
+    static final int LATTICE_REFIT_STEPS = 40;
+    static final double LATTICE_ESTABLISH_FIT = 0.9;
+    static final double LATTICE_KEEP_FIT = 0.5;
+    static final int LATTICE_MIN_ALONE_STEPS = 16;
+    static final double ALONE_RADIUS = 10.0;
+    static final int LATTICE_CANDIDATE_DELTAS = 24;
+    static final int LATTICE_MAX_COUNT = 12;
+    static final double LATTICE_TOLERANCE = 0.03;
+    static final double LATTICE_MIN_TOLERANCE = 2.0E-4;
+    static final double LATTICE_ULP_FACTOR = 16.0;
+    static final double LATTICE_UNRESOLVED = 0.25;
+    static final double LATTICE_SWITCH_FIT = 0.9;
+    static final int LATTICE_SWITCH_DISTINCT = 6;
+    static final int OFF_LATTICE_WINDOW_TICKS = 40;
+    static final int OFF_LATTICE_COMBAT_TICKS = 10;
+    static final int MIN_OFF_LATTICE_STEPS = 6;
+    static final double MIN_OFF_LATTICE_SHARE = 0.2;
 
     // Signal 4: target-lock (zero-lag tracking of the attacked target)
     static final int LOCK_WINDOW = 20;
@@ -130,6 +156,12 @@ public final class AimPatternCheck implements TimelineListener {
     }
 
     private record SnapCandidate(long tick, float preYaw, float prePitch, long seq, long nano) {}
+
+    /** A client-driven turn: the change on each axis and the floats it went between (for their resolution). */
+    record LatticeStep(double dYaw, double dPitch, float prevYaw, float currYaw, float prevPitch, float currPitch) {}
+
+    /** A turn in combat and whether it left the lattice. */
+    record CombatTurn(long tick, boolean off, LatticeStep step, long seq, long nano) {}
 
     /**
      * One tick of {@code target-lock}: the rotation sent, the direction to the target's centre for each reading
@@ -182,20 +214,12 @@ public final class AimPatternCheck implements TimelineListener {
         long linearStartNano;
         double linearMaxAbsDdYaw;
 
-        // Lattice baseline + combat break
-        double prevCleanPitchDelta = Double.NaN;
-        double candidateStep = Double.NaN;
-        double candidateMultiplier = Double.NaN;
-        double candidateDeltaSum;
-        long candidateCountSum;
-        final ArrayDeque<Boolean> baselineMatches = new ArrayDeque<>();
-        int baselineMatchCount;
-        boolean latticeEstablished;
-        double establishedStep;
-        double establishedMultiplier;
-        int nonCombatConsecutiveMisses;
-        final ArrayDeque<long[]> combatLatticeSamples = new ArrayDeque<>(); // [breakFlag (0/1), seq, nano]
-        int combatBreakCount;
+        // The player's own mouse lattice, and the combat turns that left it
+        final ArrayDeque<LatticeStep> latticeHistory = new ArrayDeque<>();
+        final ArrayDeque<LatticeStep> aloneHistory = new ArrayDeque<>(); // turns with no entity within ALONE_RADIUS
+        int latticeSinceFit;
+        double latticeStep = Double.NaN;
+        final ArrayDeque<CombatTurn> offLattice = new ArrayDeque<>();
 
         // Target lock
         final ArrayDeque<LockSample> lockSamples = new ArrayDeque<>();
@@ -321,8 +345,10 @@ public final class AimPatternCheck implements TimelineListener {
         }
 
         if (!mayHoldSpyglass(replicas.inventory().inventory(session)) && Math.ulp(Math.abs(prevYaw)) <= MAX_LATTICE_ULP) {
-            boolean pitchValid = Math.abs(prevPitch) < 89.5F && Math.abs(currPitch) < 89.5F;
-            checkLattice(session, state, tick, tickEnd, prevYaw, currYaw, prevPitch, currPitch, dYaw, dPitch, pitchValid);
+            if (Math.abs(prevPitch) < 89.5F && Math.abs(currPitch) < 89.5F) {
+                checkLattice(session, state, tick, tickEnd, new LatticeStep(dYaw, dPitch, prevYaw, currYaw, prevPitch, currPitch),
+                        attackedThisTick);
+            }
         }
     }
 
@@ -670,135 +696,205 @@ public final class AimPatternCheck implements TimelineListener {
         state.lockCentre = null;
     }
 
-    private void checkLattice(PlayerSession session, State state, long tick, TimelineEvent.Inbound tickEnd,
-                              float prevYaw, float currYaw, float prevPitch, float currPitch,
-                              double dYaw, double dPitch, boolean pitchValid) {
-        double absDPitch = Math.abs(dPitch);
-        boolean recentAttack = state.lastAttackTick != Long.MIN_VALUE && tick - state.lastAttackTick <= 2;
-
-        // Outside combat, learn or refine the discrete MouseTurnModel sensitivity multiplier.
-        if (!recentAttack && pitchValid && absDPitch >= MIN_STEP_DEG && absDPitch <= 15.0) {
-            if (!Double.isNaN(state.prevCleanPitchDelta)) {
-                double g = approxGcd(absDPitch, state.prevCleanPitchDelta);
-                if (!Double.isNaN(g) && g >= MIN_STEP_DEG && g <= MAX_STEP_DEG) {
-                    if (Double.isNaN(state.candidateStep)) {
-                        initCandidateStep(state, g);
-                    } else {
-                        double refined = approxGcd(state.candidateStep, g);
-                        if (!Double.isNaN(refined) && refined >= MIN_STEP_DEG && refined < state.candidateStep * 0.97) {
-                            initCandidateStep(state, refined);
-                        }
-                    }
-                }
+    private void checkLattice(PlayerSession session, State state, long tick, TimelineEvent.Inbound tickEnd, LatticeStep step,
+                              boolean attackedThisTick) {
+        state.latticeHistory.addLast(step);
+        if (state.latticeHistory.size() > LATTICE_HISTORY) {
+            state.latticeHistory.pollFirst();
+        }
+        if (alone(session)) {
+            state.aloneHistory.addLast(step);
+            if (state.aloneHistory.size() > LATTICE_HISTORY / 2) {
+                state.aloneHistory.pollFirst();
             }
-            state.prevCleanPitchDelta = absDPitch;
         }
-
-        double activeStep = state.latticeEstablished ? state.establishedStep : state.candidateStep;
-        double activeMult = state.latticeEstablished ? state.establishedMultiplier : state.candidateMultiplier;
-        if (Double.isNaN(activeStep)) {
+        state.latticeSinceFit++;
+        if (Double.isNaN(state.latticeStep) ? state.latticeHistory.size() >= LATTICE_MIN_STEPS && state.latticeSinceFit >= 8
+                : state.latticeSinceFit >= LATTICE_REFIT_STEPS) {
+            refitLattice(state);
+        }
+        double latticeStep = state.latticeStep;
+        if (Double.isNaN(latticeStep)) {
             return;
         }
-
-        boolean matches = stepMatchesLattice(prevYaw, currYaw, prevPitch, currPitch, dYaw, dPitch, pitchValid, activeStep, activeMult);
-
-        if (!recentAttack) {
-            if (state.latticeEstablished) {
-                if (matches) {
-                    state.nonCombatConsecutiveMisses = 0;
-                } else if (++state.nonCombatConsecutiveMisses >= 3) {
-                    // Sensitivity changed or cinematic/HiDPI mode enabled: invalidate baseline cleanly.
-                    clearLatticeBaseline(state);
-                }
-            } else if (!Double.isNaN(state.candidateStep)) {
-                if (matches && pitchValid && absDPitch >= MIN_STEP_DEG && absDPitch <= 15.0) {
-                    long q = Math.round(absDPitch / state.candidateStep);
-                    if (q >= 1 && q <= 64) {
-                        state.candidateDeltaSum += absDPitch;
-                        state.candidateCountSum += q;
-                        state.candidateStep = state.candidateDeltaSum / state.candidateCountSum;
-                        state.candidateMultiplier = state.candidateStep / MouseTurnModel.TURN_SCALE;
-                    }
-                }
-                state.baselineMatches.addLast(matches);
-                if (matches) {
-                    state.baselineMatchCount++;
-                }
-                if (state.baselineMatches.size() > BASELINE_WINDOW) {
-                    if (state.baselineMatches.pollFirst()) {
-                        state.baselineMatchCount--;
-                    }
-                }
-                if (state.baselineMatches.size() == BASELINE_WINDOW && state.baselineMatchCount >= MIN_BASELINE_MATCHES) {
-                    state.latticeEstablished = true;
-                    state.establishedStep = state.candidateStep;
-                    state.establishedMultiplier = state.candidateMultiplier;
-                    state.nonCombatConsecutiveMisses = 0;
-                    state.combatLatticeSamples.clear();
-                    state.combatBreakCount = 0;
-                }
-            }
+        Boolean on = onLattice(step, latticeStep);
+        boolean combat = attackedThisTick
+                || (state.lastAttackTick != Long.MIN_VALUE && tick - state.lastAttackTick <= OFF_LATTICE_COMBAT_TICKS);
+        while (!state.offLattice.isEmpty() && state.offLattice.peekFirst().tick() <= tick - OFF_LATTICE_WINDOW_TICKS) {
+            state.offLattice.pollFirst();
+        }
+        if (on == null || !combat) {
             return;
         }
-
-        if (!state.latticeEstablished) {
+        state.offLattice.addLast(new CombatTurn(tick, !on, step, tickEnd.sequence(), tickEnd.nanoTime()));
+        int off = 0;
+        for (CombatTurn turn : state.offLattice) {
+            off += turn.off() ? 1 : 0;
+        }
+        int turns = state.offLattice.size();
+        if (off < MIN_OFF_LATTICE_STEPS || off < MIN_OFF_LATTICE_SHARE * turns) {
             return;
         }
-        // Only judge smooth-range yaw/pitch steps during active attack ticks (fast flicks > 30 counts amplify any tiny step residual)
-        long qYaw = Math.round(Math.abs(dYaw) / state.establishedStep);
-        if (Math.abs(dYaw) < 0.02 || qYaw > 30) {
-            return;
+        if (switchedLattice(state)) {
+            return; // the player changed the sensitivity (or zooms with a scaled one): those turns share a lattice
         }
-        long broken = matches ? 0L : 1L;
-        state.combatLatticeSamples.addLast(new long[] {broken, tickEnd.sequence(), tickEnd.nanoTime()});
-        state.combatBreakCount += (int) broken;
-        if (state.combatLatticeSamples.size() > COMBAT_LATTICE_WINDOW) {
-            state.combatBreakCount -= (int) state.combatLatticeSamples.pollFirst()[0];
-        }
-        if (state.combatLatticeSamples.size() == COMBAT_LATTICE_WINDOW && state.combatBreakCount >= MIN_COMBAT_LATTICE_BREAKS) {
-            long[] oldest = state.combatLatticeSamples.peekFirst();
-            Map<String, String> details = new TreeMap<>();
-            details.put("reason", "combat-lattice-break");
-            details.put("breaks", Integer.toString(state.combatBreakCount));
-            details.put("window", Integer.toString(COMBAT_LATTICE_WINDOW));
-            details.put("establishedStep", format(state.establishedStep));
-            if (report(session, state, oldest[1], oldest[2], tickEnd,
-                    state.combatBreakCount + " of " + COMBAT_LATTICE_WINDOW + " combat rotations broke the mouse lattice", details)) {
-                state.combatLatticeSamples.clear();
-                state.combatBreakCount = 0;
-            }
+        CombatTurn oldest = state.offLattice.peekFirst();
+        Map<String, String> details = new TreeMap<>();
+        details.put("reason", "combat-lattice-break");
+        details.put("offLattice", Integer.toString(off));
+        details.put("turns", Integer.toString(turns));
+        details.put("ticks", Integer.toString(OFF_LATTICE_WINDOW_TICKS));
+        details.put("mouseStep", format(latticeStep));
+        details.put("latticeFit", format(latticeFit(state.latticeHistory, latticeStep)));
+        if (report(session, state, oldest.seq(), oldest.nano(), tickEnd,
+                String.format(Locale.ROOT, "%d of %d combat turns off the player's mouse lattice (step %.5f deg)", off, turns, latticeStep),
+                details)) {
+            state.offLattice.clear();
         }
     }
 
-    private static boolean stepMatchesLattice(float prevYaw, float currYaw, float prevPitch, float currPitch,
-                                              double dYaw, double dPitch, boolean pitchValid,
-                                              double step, double multiplier) {
-        boolean yawOk = Math.abs(dYaw) < 1e-6
-                || !MouseTurnModel.yawCountsFor(prevYaw, currYaw, multiplier).isEmpty()
-                || residualToGrid(Math.abs(dYaw), step) <= Math.max(0.03 * step, 2.0E-4);
-        boolean pitchOk = !pitchValid || Math.abs(dPitch) < 1e-6
-                || !MouseTurnModel.yawCountsFor(prevPitch, currPitch, multiplier).isEmpty()
-                || residualToGrid(Math.abs(dPitch), step) <= Math.max(0.03 * step, 2.0E-4);
-        return yawOk && pitchOk;
-    }
-
-    private static double residualToGrid(double delta, double step) {
-        double q = Math.round(delta / step);
-        return Math.abs(delta - q * step);
-    }
-
-    private static double approxGcd(double a, double b) {
-        double x = Math.max(a, b);
-        double y = Math.min(a, b);
-        for (int i = 0; i < 16 && y > 1e-4; i++) {
-            double rem = x % y;
-            if (rem < 1e-4 || Math.abs(y - rem) < 1e-4) {
-                return y;
-            }
-            x = y;
-            y = rem;
+    /**
+     * Learns the player's own mouse step from the turns: the candidate (a small change divided by a small count) that
+     * the most turns sit on, the largest of the near-best ones (a fraction of the step fits as well). A turn not made
+     * by the mouse sits on a given step on both axes by chance about once in 300, so a step most turns sit on is the
+     * mouse's. It is taken where it explains {@link #LATTICE_ESTABLISH_FIT} of the turns, or of the turns made with no
+     * entity within {@link #ALONE_RADIUS} blocks (an aim assist turns toward a target; a cursor that is not a whole
+     * number of counts, as with pointer acceleration on some platforms, a cinematic camera or a gamepad, leaves the
+     * lattice wherever the player is), and kept while it explains {@link #LATTICE_KEEP_FIT} of them.
+     */
+    private static void refitLattice(State state) {
+        state.latticeSinceFit = 0;
+        double[] best = bestLattice(state.latticeHistory);
+        if (best == null) {
+            state.latticeStep = Double.NaN;
+            return;
         }
-        return y > MIN_STEP_DEG ? y : Double.NaN;
+        boolean same = !Double.isNaN(state.latticeStep) && Math.abs(best[1] - state.latticeStep) <= state.latticeStep * 0.01;
+        boolean alone = state.aloneHistory.size() >= LATTICE_MIN_ALONE_STEPS
+                && latticeFit(state.aloneHistory, best[1]) >= LATTICE_ESTABLISH_FIT;
+        boolean established = best[0] >= LATTICE_ESTABLISH_FIT || (alone && best[0] >= LATTICE_KEEP_FIT);
+        state.latticeStep = established || (same && best[0] >= LATTICE_KEEP_FIT) ? best[1] : Double.NaN;
+    }
+
+    /** Whether no entity (any type; one whose position is not known counts) is within {@link #ALONE_RADIUS} of the eye. */
+    private boolean alone(PlayerSession session) {
+        ClientSelf self = replicas.self().self(session);
+        ClientSelf.Eye eye = self.eye();
+        if (eye == null) {
+            return false;
+        }
+        double r = ALONE_RADIUS + eye.radius();
+        return !replicas.entities().entities(session).mayHaveEntityNear(self.selfId(), eye.x() - r, eye.y0() - r, eye.z() - r,
+                eye.x() + r, eye.y1() + r, eye.z() + r, ALONE_RADIUS);
+    }
+
+    /** {@code [fit, step]} of the best lattice for these turns, or null. */
+    private static double[] bestLattice(java.util.Collection<LatticeStep> steps) {
+        double[] small = steps.stream()
+                .flatMapToDouble(s -> java.util.stream.DoubleStream.of(Math.abs(s.dYaw()), Math.abs(s.dPitch())))
+                .filter(v -> v >= MIN_LATTICE_STEP && v <= 1.0)
+                .sorted().limit(LATTICE_CANDIDATE_DELTAS).toArray();
+        java.util.TreeSet<Double> candidates = new java.util.TreeSet<>();
+        for (double v : small) {
+            for (int q = 1; q <= LATTICE_MAX_COUNT; q++) {
+                double c = v / q;
+                if (c >= MIN_LATTICE_STEP && c <= MAX_LATTICE_STEP) {
+                    candidates.add(Math.round(c * 1.0E6) / 1.0E6);
+                }
+            }
+        }
+        double bestFit = -1.0;
+        double[] fits = new double[candidates.size()];
+        Double[] values = candidates.toArray(new Double[0]);
+        for (int i = 0; i < values.length; i++) {
+            fits[i] = latticeFit(steps, values[i]);
+            bestFit = Math.max(bestFit, fits[i]);
+        }
+        double chosen = Double.NaN;
+        for (int i = 0; i < values.length; i++) {
+            if (fits[i] >= bestFit - 0.02) {
+                chosen = values[i]; // ascending: the largest near-best step wins
+            }
+        }
+        if (Double.isNaN(chosen)) {
+            return null;
+        }
+        return new double[] {latticeFit(steps, chosen), chosen};
+    }
+
+    /** The share of the resolvable turns that sit on the lattice. */
+    private static double latticeFit(java.util.Collection<LatticeStep> steps, double latticeStep) {
+        int resolvable = 0;
+        int on = 0;
+        for (LatticeStep s : steps) {
+            Boolean fits = onLattice(s, latticeStep);
+            if (fits != null) {
+                resolvable++;
+                on += fits ? 1 : 0;
+            }
+        }
+        return resolvable == 0 ? 0.0 : (double) on / resolvable;
+    }
+
+    /**
+     * A sensitivity change instead of a break: the turns that left the lattice sit on another one (at least
+     * {@link #LATTICE_SWITCH_FIT} of them, with {@link #LATTICE_SWITCH_DISTINCT} different changes, so one repeated
+     * change does not make a lattice of its own). Turns an aim assist makes share none: each sits on a candidate by
+     * chance about once in 300. Adopts it, with those turns as its history.
+     */
+    private static boolean switchedLattice(State state) {
+        List<LatticeStep> off = new java.util.ArrayList<>();
+        for (CombatTurn turn : state.offLattice) {
+            if (turn.off()) {
+                off.add(turn.step());
+            }
+        }
+        double[] best = bestLattice(off);
+        if (best == null || best[0] < LATTICE_SWITCH_FIT) {
+            return false;
+        }
+        java.util.Set<Long> distinct = new java.util.HashSet<>();
+        for (LatticeStep s : off) {
+            if (Boolean.TRUE.equals(onLattice(s, best[1]))) {
+                distinct.add(Math.round(Math.abs(s.dYaw()) * 1.0E4) * 100_000L + Math.round(Math.abs(s.dPitch()) * 1.0E4));
+            }
+        }
+        if (distinct.size() < LATTICE_SWITCH_DISTINCT) {
+            return false;
+        }
+        state.latticeHistory.clear();
+        state.latticeHistory.addAll(off);
+        state.aloneHistory.clear();
+        state.latticeStep = best[1];
+        state.latticeSinceFit = 0;
+        state.offLattice.clear();
+        return true;
+    }
+
+    /**
+     * Whether a turn sits on the lattice: each axis a whole number of steps, to within {@link #LATTICE_TOLERANCE} of a
+     * step (each frame's increment is {@code (float) (counts * multiplier) * 0.15F}, added to a float), or more where the
+     * floats are coarse; null where they are too coarse to tell.
+     */
+    private static Boolean onLattice(LatticeStep s, double latticeStep) {
+        Boolean yaw = axisOnLattice(s.dYaw(), s.prevYaw(), s.currYaw(), latticeStep);
+        Boolean pitch = axisOnLattice(s.dPitch(), s.prevPitch(), s.currPitch(), latticeStep);
+        if (yaw == null || pitch == null) {
+            return null;
+        }
+        return yaw && pitch;
+    }
+
+    private static Boolean axisOnLattice(double delta, float from, float to, double latticeStep) {
+        if (Math.abs(delta) < 1.0E-6) {
+            return true;
+        }
+        double tolerance = Math.max(Math.max(LATTICE_TOLERANCE * latticeStep, LATTICE_MIN_TOLERANCE),
+                LATTICE_ULP_FACTOR * Math.ulp(Math.max(Math.abs(from), Math.abs(to))));
+        if (tolerance > LATTICE_UNRESOLVED * latticeStep) {
+            return null;
+        }
+        return Math.abs(delta - Math.rint(delta / latticeStep) * latticeStep) <= tolerance;
     }
 
     private static boolean mayHoldSpyglass(ClientInventory inventory) {
@@ -844,32 +940,8 @@ public final class AimPatternCheck implements TimelineListener {
         state.entropySamples.clear();
         state.currentTarget = Integer.MIN_VALUE;
         resetLinearTracking(state);
-        state.prevCleanPitchDelta = Double.NaN;
-        state.combatLatticeSamples.clear();
-        state.combatBreakCount = 0;
+        state.offLattice.clear();
         resetLock(state);
-    }
-
-    private static void initCandidateStep(State state, double step) {
-        state.candidateStep = step;
-        state.candidateMultiplier = step / MouseTurnModel.TURN_SCALE;
-        state.candidateDeltaSum = 0.0;
-        state.candidateCountSum = 0L;
-        state.baselineMatches.clear();
-        state.baselineMatchCount = 0;
-    }
-
-    private static void clearLatticeBaseline(State state) {
-        state.latticeEstablished = false;
-        state.candidateStep = Double.NaN;
-        state.candidateMultiplier = Double.NaN;
-        state.candidateDeltaSum = 0.0;
-        state.candidateCountSum = 0L;
-        state.baselineMatches.clear();
-        state.baselineMatchCount = 0;
-        state.nonCombatConsecutiveMisses = 0;
-        state.combatLatticeSamples.clear();
-        state.combatBreakCount = 0;
     }
 
     private static String format(double v) {

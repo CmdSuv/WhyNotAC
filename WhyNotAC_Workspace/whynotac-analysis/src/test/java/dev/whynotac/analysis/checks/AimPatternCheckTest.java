@@ -240,6 +240,107 @@ class AimPatternCheckTest {
         assertEquals("combat-lattice-break", evidence.get(0).details().get("reason"));
     }
 
+    private float turnYaw;
+    private float turnPitch;
+
+    /**
+     * {@code ticks} turns: a share {@code offShare} of them made by something other than the mouse (continuous floats,
+     * as an aim assist or a fractional cursor gives), the rest whole mouse counts at {@code multiplier}; attacks every
+     * third tick when {@code attacking}.
+     */
+    private void turns(int ticks, double multiplier, double offShare, boolean attacking, SplittableRandom rng) {
+        for (int t = 0; t < ticks; t++) {
+            if (rng.nextDouble() < offShare) {
+                turnYaw += (float) rng.nextDouble(-3.0, 3.0);
+                turnPitch = Math.clamp(turnPitch + (float) rng.nextDouble(-1.0, 1.0), -60F, 60F);
+            } else {
+                long cy = rng.nextLong(1, 13) * (rng.nextBoolean() ? 1 : -1);
+                long cp = rng.nextLong(0, 6) * (turnPitch > 40F ? -1 : turnPitch < -40F ? 1 : rng.nextBoolean() ? 1 : -1);
+                turnYaw = MouseTurnModel.turnYaw(turnYaw, cy * multiplier);
+                turnPitch = MouseTurnModel.turnPitch(turnPitch, cp * multiplier);
+            }
+            if (attacking && t % 3 == 0) {
+                attack();
+            }
+            look(turnYaw, turnPitch);
+            tick();
+        }
+    }
+
+    private void zombieAt(double x, double z) {
+        out(new ClientboundPacket.EntityPositionSync(ZOMBIE, new Vec3d(x, 64.0, z), Vec3d.ZERO, 0.0F, 0.0F, true));
+        sync();
+    }
+
+    private void spawnZombie() {
+        out(new ClientboundPacket.AddEntity(ZOMBIE, new UUID(5, 5), "minecraft:zombie", 0.5, 64.0, 3.5, Vec3d.ZERO, null,
+                (byte) 0, (byte) 0, (byte) 0, 0));
+        sync();
+    }
+
+    private List<Evidence> latticeBreaks() {
+        return evidence.stream().filter(e -> "combat-lattice-break".equals(e.details().get("reason"))).toList();
+    }
+
+    @Test
+    void anAimAssistThatAlsoTurnsOutsideCombatStillLeavesTheLattice() {
+        // the mouse alone first, then a target near: the assist turns toward it with or without attacks
+        double m = MouseTurnModel.multiplier(0.5, false);
+        SplittableRandom rng = new SplittableRandom(3);
+        turns(30, m, 0.0, false, rng);
+        spawnZombie();
+        turns(60, m, 0.35, false, rng);
+        assertTrue(latticeBreaks().isEmpty(), "no combat yet: " + evidence);
+        turns(40, m, 0.35, true, rng);
+        assertFalse(latticeBreaks().isEmpty(), "expected combat-lattice-break: " + evidence);
+        assertEquals(EvidenceClass.NOMINAL_STATISTIC, latticeBreaks().get(0).evidenceClass());
+    }
+
+    @Test
+    void aLatticeTheTurnsShowedBeforeTheAssistStartedIsKept() {
+        // a target near all along (no turn made alone); the mouse alone shows the lattice before the assist turns on
+        double m = MouseTurnModel.multiplier(0.5, false);
+        SplittableRandom rng = new SplittableRandom(4);
+        spawnZombie();
+        turns(30, m, 0.0, false, rng);
+        turns(60, m, 0.35, false, rng);
+        turns(40, m, 0.35, true, rng);
+        assertFalse(latticeBreaks().isEmpty(), "expected combat-lattice-break: " + evidence);
+    }
+
+    @Test
+    void anAimAssistOnFromTheStartIsCaughtOnceTheTurnsMadeAloneShowTheLattice() {
+        double m = MouseTurnModel.multiplier(0.5, false);
+        SplittableRandom rng = new SplittableRandom(8);
+        spawnZombie();
+        turns(40, m, 0.4, false, rng);
+        zombieAt(60.5, 3.5); // nobody within 10 blocks: only the mouse turns
+        turns(24, m, 0.0, false, rng);
+        zombieAt(0.5, 3.5);
+        turns(40, m, 0.4, true, rng);
+        assertFalse(latticeBreaks().isEmpty(), "expected combat-lattice-break: " + evidence);
+    }
+
+    @Test
+    void aCursorOffTheLatticeEverywhereIsNotFlagged() {
+        // pointer acceleration or a scaled cursor gives fractional counts wherever the player is, target or not
+        double m = MouseTurnModel.multiplier(0.5, false);
+        SplittableRandom rng = new SplittableRandom(13);
+        turns(40, m, 0.4, false, rng);
+        spawnZombie();
+        turns(80, m, 0.4, true, rng);
+        assertTrue(latticeBreaks().isEmpty(), "a lattice the turns made alone do not keep is not the player's: " + evidence);
+    }
+
+    @Test
+    void aSensitivityChangeIsNotABreak() {
+        SplittableRandom rng = new SplittableRandom(21);
+        turns(30, MouseTurnModel.multiplier(0.5, false), 0.0, false, rng);
+        spawnZombie();
+        turns(60, MouseTurnModel.multiplier(0.3, false), 0.0, true, rng);
+        assertTrue(latticeBreaks().isEmpty(), "turns on a lattice of their own are a new sensitivity: " + evidence);
+    }
+
     @Test
     void hitAndSnapbackIsCaught() {
         float baseYaw = 10.0F;
