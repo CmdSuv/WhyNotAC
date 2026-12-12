@@ -22,6 +22,11 @@ jobs:
           distribution: temurin
           java-version: 21
       - uses: gradle/actions/setup-gradle@ed408507eac070d1f99cc633dbcf757c94c7933a # v4.4.3
+        with:
+          # Write the Gradle cache from this branch's and its pull request's runs too (read-only there by
+          # default): otherwise every job resolves every dependency from Maven Central again, which
+          # rate-limits the runners (429) when a commit's ten jobs start at once.
+          cache-read-only: false
       - name: Fetch the Gradle distribution and warm dependencies (retried for transient 502/504)
         run: for i in 1 2 3 4 5; do ./gradlew testClasses --no-daemon > /dev/null && exit 0; sleep $((15 * i)); done; exit 1
       - name: Build and run all test suites (unit, Netty, vanilla conformance)
@@ -59,6 +64,11 @@ jobs:
           distribution: temurin
           java-version: 21
       - uses: gradle/actions/setup-gradle@ed408507eac070d1f99cc633dbcf757c94c7933a # v4.4.3
+        with:
+          # Write the Gradle cache from this branch's and its pull request's runs too (read-only there by
+          # default): otherwise every job resolves every dependency from Maven Central again, which
+          # rate-limits the runners (429) when a commit's ten jobs start at once.
+          cache-read-only: false
       - name: Fetch the Gradle distribution and warm dependencies (retried for transient 502/504)
         run: for i in 1 2 3 4 5; do ./gradlew :whynotac-paper:jar :whynotac-interop-probe:jar --no-daemon > /dev/null && exit 0; sleep $((15 * i)); done; exit 1
       - name: Fetch interop plugins (sha512-verified)
@@ -93,6 +103,11 @@ jobs:
           distribution: temurin
           java-version: 21
       - uses: gradle/actions/setup-gradle@ed408507eac070d1f99cc633dbcf757c94c7933a # v4.4.3
+        with:
+          # Write the Gradle cache from this branch's and its pull request's runs too (read-only there by
+          # default): otherwise every job resolves every dependency from Maven Central again, which
+          # rate-limits the runners (429) when a commit's ten jobs start at once.
+          cache-read-only: false
       - name: Fetch the Gradle distribution and warm dependencies (retried for transient 502/504)
         run: for i in 1 2 3 4 5; do ./gradlew :whynotac-paper:jar :whynotac-velocity:jar --no-daemon > /dev/null && exit 0; sleep $((15 * i)); done; exit 1
       - name: Run live Velocity + Paper proxy E2E
@@ -126,6 +141,11 @@ jobs:
           distribution: temurin
           java-version: 21
       - uses: gradle/actions/setup-gradle@ed408507eac070d1f99cc633dbcf757c94c7933a # v4.4.3
+        with:
+          # Write the Gradle cache from this branch's and its pull request's runs too (read-only there by
+          # default): otherwise every job resolves every dependency from Maven Central again, which
+          # rate-limits the runners (429) when a commit's ten jobs start at once.
+          cache-read-only: false
       - name: Fetch the Gradle distribution and warm dependencies (retried for transient 502/504)
         run: for i in 1 2 3 4 5; do ./gradlew :whynotac-paper:jar :whynotac-interop-probe:jar --no-daemon > /dev/null && exit 0; sleep $((15 * i)); done; exit 1
       - name: Install a virtual display and software OpenGL
