@@ -2078,10 +2078,15 @@ public final class ClientEntities {
             float nyRot = (float) VanillaMath.rotLerp(d, (double) t.yRot, (double) t.tyRot);
             float nxRot = (float) VanillaMath.lerp(d, (double) t.xRot, (double) t.txRot);
             if (t.rPos > 0 || t.rTarget > 0) {
-                double magnitude = Math.max(Math.max(Math.abs(t.x), Math.abs(t.tx)), Math.max(Math.max(Math.abs(t.y), Math.abs(t.ty)),
-                        Math.max(Math.abs(t.z), Math.abs(t.tz))));
-                double m = margin(magnitude + t.rPos + t.rTarget, 0.0);
-                t.rPos = d == 1.0 ? t.rTarget + m : (1.0 - d) * t.rPos + d * t.rTarget + m;
+                if (d == 1.0 && lastStepExact(t.x, t.rPos, t.tx, t.rTarget) && lastStepExact(t.y, t.rPos, t.ty, t.rTarget)
+                        && lastStepExact(t.z, t.rPos, t.tz, t.rTarget)) {
+                    t.rPos = t.rTarget; // every member lands on its own target exactly: nx, ny, nz are tx, ty, tz
+                } else {
+                    double magnitude = Math.max(Math.max(Math.abs(t.x), Math.abs(t.tx)), Math.max(Math.max(Math.abs(t.y), Math.abs(t.ty)),
+                            Math.max(Math.abs(t.z), Math.abs(t.tz))));
+                    double m = margin(magnitude + t.rPos + t.rTarget, 0.0);
+                    t.rPos = d == 1.0 ? t.rTarget + m : (1.0 - d) * t.rPos + d * t.rTarget + m;
+                }
             }
             if (t.rRot > 0 || t.rTargetRot > 0) {
                 float r = (float) ((1.0 - d) * t.rRot + d * t.rTargetRot) + rotMargin();
@@ -2106,6 +2111,30 @@ public final class ClientEntities {
             t.rPrevRot = t.rRot;
             t.rotMoved = false;
         }
+    }
+
+    /**
+     * Whether the last step, {@code lerp(1.0, a, b) = a + 1.0 * (b - a)}, gives exactly {@code b} for every start
+     * {@code a} within {@code ra} of {@code x} and every target {@code b} within {@code rb} of {@code tx}. By Sterbenz's
+     * lemma {@code b - a} is exact when {@code b / 2 <= a <= 2 * b} (both of one sign), and then so is
+     * {@code a + (b - a)}, which is {@code b}. The bounds are widened by an ulp each way against their own rounding; a
+     * target of zero (whose sign the sum may change) is left to the margin.
+     */
+    static boolean lastStepExact(double x, double ra, double tx, double rb) {
+        double aLo = Math.nextDown(x - ra);
+        double aHi = Math.nextUp(x + ra);
+        double bLo = Math.nextDown(tx - rb);
+        double bHi = Math.nextUp(tx + rb);
+        if (!(Double.isFinite(aLo) && Double.isFinite(aHi) && Double.isFinite(bLo) && Double.isFinite(bHi))) {
+            return false;
+        }
+        if (bLo > 0.0 && aLo > 0.0) {
+            return aLo >= bHi * 0.5 && aHi <= bLo * 2.0 && bLo >= Double.MIN_NORMAL;
+        }
+        if (bHi < 0.0 && aHi < 0.0) {
+            return aHi <= bLo * 0.5 && aLo >= bHi * 2.0 && -bHi >= Double.MIN_NORMAL;
+        }
+        return false;
     }
 
     /** rotLerp takes the short way round: an uncertain start near the opposite side may go either way. */
