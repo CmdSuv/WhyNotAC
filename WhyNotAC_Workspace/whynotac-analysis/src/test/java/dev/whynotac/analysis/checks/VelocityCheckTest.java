@@ -134,6 +134,102 @@ final class VelocityCheckTest {
         assertEquals("ignored-vertical-knockback", evidence.get(0).details().get("reason"));
     }
 
+    private void standStill() {
+        session.deliver(new TimelineEvent.Inbound(seq++, now, 0,
+                new ServerboundPacket.MovePlayer(2.5, 64.0, 2.5, 0.0F, 0.0F, true, false, true, false)));
+    }
+
+    private void setback() {
+        session.deliver(new TimelineEvent.Outbound(seq++, now,
+                new ClientboundPacket.PlayerPosition(7, new Vec3d(2.5, 64.4, 2.5), Vec3d.ZERO, 0.0F, 0.0F, Set.of())));
+        session.deliver(new TimelineEvent.Inbound(seq++, now, 0, new ServerboundPacket.AcceptTeleportation(7)));
+        session.deliver(new TimelineEvent.Inbound(seq++, now, 0,
+                new ServerboundPacket.MovePlayer(2.5, 64.4, 2.5, 0.0F, 0.0F, true, true, false, false)));
+    }
+
+    @Test
+    void aSetbackAfterTheFirstTickOfAnIgnoredKnockbackStillReportsIt() {
+        // Another check's SETBACK_POSITION teleport lands between the two post-acknowledgement ticks
+        session.deliver(new TimelineEvent.Outbound(seq++, now,
+                ClientboundPacket.SetEntityMotion.sent(SELF, new Vec3d(0.25, 0.40, 0.0))));
+        syncPing();
+        standStill();
+        tick();
+        setback();
+        tick();
+        tick();
+        assertEquals(1, evidence.size());
+        assertEquals(EvidenceClass.ADVANTAGE_PROOF, evidence.get(0).evidenceClass());
+        assertEquals("ignored-vertical-knockback", evidence.get(0).details().get("reason"));
+    }
+
+    @Test
+    void aSetbackBeforeThePostAcknowledgementTickProvesNothingAndNeitherDoesAnHonestRise() {
+        // The teleport is sent before any tick after the acknowledgement ended
+        session.deliver(new TimelineEvent.Outbound(seq++, now,
+                ClientboundPacket.SetEntityMotion.sent(SELF, new Vec3d(0.0, 0.40, 0.0))));
+        syncPing();
+        standStill();
+        setback();
+        tick();
+        tick();
+        assertTrue(evidence.isEmpty(), "No tick after the acknowledgement ended before the teleport");
+
+        now += 2_000_000_000L;
+        standStill();
+        tick();
+        standStill();
+        tick();
+        // An explosion adds to the motion the client already had: no one-tick claim
+        session.deliver(new TimelineEvent.Outbound(seq++, now,
+                new ClientboundPacket.Explosion(new Vec3d(2.5, 63.0, 2.5), 1.0F, new Vec3d(0.0, 0.6, 0.0))));
+        syncPing();
+        standStill();
+        tick();
+        setback();
+        tick();
+        assertTrue(evidence.isEmpty(), "Explosion knockback needs both ticks");
+
+        now += 2_000_000_000L;
+        standStill();
+        tick();
+        standStill();
+        tick();
+        session.deliver(new TimelineEvent.Outbound(seq++, now,
+                ClientboundPacket.SetEntityMotion.sent(SELF, new Vec3d(0.0, 0.40, 0.0))));
+        syncPing();
+        session.deliver(new TimelineEvent.Inbound(seq++, now, 0,
+                new ServerboundPacket.MovePlayer(2.5, 64.4, 2.5, 0.0F, 0.0F, true, false, false, false)));
+        tick();
+        setback();
+        tick();
+        assertTrue(evidence.isEmpty(), "An honest rise must produce 0 evidence");
+    }
+
+    @Test
+    void aCeilingTheFullRiseWouldReachExemptsAStrongVerticalKnockback() {
+        // The footprint at x=2.75 reaches under the block (3, 67, 2); y=64 + 1.8 + vy=2.0 reaches that block
+        session.deliver(new TimelineEvent.Outbound(seq++, now,
+                new ClientboundPacket.BlockUpdate(new dev.whynotac.protocol.packet.BlockPosition(3, 67, 2), STONE)));
+        syncPing();
+        for (int i = 0; i < 2; i++) {
+            session.deliver(new TimelineEvent.Inbound(seq++, now, 0,
+                    new ServerboundPacket.MovePlayer(2.75, 64.0, 2.5, 0.0F, 0.0F, true, false, true, false)));
+            tick();
+        }
+        session.deliver(new TimelineEvent.Outbound(seq++, now,
+                ClientboundPacket.SetEntityMotion.sent(SELF, new Vec3d(-0.5, 2.0, 0.0))));
+        syncPing();
+        // Vanilla resolves the rise first, under the block: 1.2 < 0.65 * 2.0. Then x moves out from under it
+        session.deliver(new TimelineEvent.Inbound(seq++, now, 0,
+                new ServerboundPacket.MovePlayer(2.25, 65.2, 2.5, 0.0F, 0.0F, true, false, false, false)));
+        tick();
+        session.deliver(new TimelineEvent.Inbound(seq++, now, 0,
+                new ServerboundPacket.MovePlayer(1.795, 65.1216, 2.5, 0.0F, 0.0F, true, false, false, false)));
+        tick();
+        assertTrue(evidence.isEmpty(), "A ceiling within the full rise must exempt the vertical check: " + evidence);
+    }
+
     @Test
     void detectsHorizontalAntiKbWhileJumpingOrIgnoringHorizontalPush() {
         session.deliver(new TimelineEvent.Outbound(seq++, now,

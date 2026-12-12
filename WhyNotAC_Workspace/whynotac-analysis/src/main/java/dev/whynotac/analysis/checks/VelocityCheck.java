@@ -40,6 +40,12 @@ import java.util.TreeMap;
  * friction and default speed with a strict {@code horizMag - 0.36} floor; when the player is stationary with no
  * movement/jump input, zero counter-impulse is possible so both {@code 0%} and partial ({@code < 45%})
  * horizontal suppression are proven.
+ *
+ * <p>The vertical claim needs air from the feet up to the top of the full rise ({@code y + 1.8 + vy}) above the
+ * footprint the knockback starts from: vanilla resolves the vertical axis first, so only that column can cap the
+ * rise, and the horizontal part may carry the player out from under it within the same tick. A server teleport
+ * between the two post-acknowledgement ticks does not lose a vertical claim the first one already proved
+ * ({@code reportVerticalHeld}).
  */
 public final class VelocityCheck implements TimelineListener {
 
@@ -59,6 +65,8 @@ public final class VelocityCheck implements TimelineListener {
     static final double MAX_DELAYED_TICK2_RETENTION = 0.15;
     static final double EXPLOSION_GRAVITY_SLACK = 0.08;
     static final double FOOTPRINT_HALF_WIDTH = 0.3001;
+    static final double PLAYER_HEIGHT = 1.8;
+    static final int MAX_OPEN_AIR_BLOCKS = 16;
 
     private static final int AIR_STATE = BlockStates.vanilla().firstStateOf("minecraft:air");
     private static final PlayerSession.AttachmentKey STATE = new PlayerSession.AttachmentKey();
@@ -118,6 +126,10 @@ public final class VelocityCheck implements TimelineListener {
         PendingKb pending;
         PendingKb activeAcked;
         int ticksSinceAck;
+        /** {@link #activeAcked} when a post-acknowledgement tick already proved its vertical claim (see onTickEnd). */
+        PendingKb verticalHeld;
+        long verticalHeldSeq;
+        long verticalHeldNano;
 
         State(PingLedger shared) {
             this.sharedLedger = shared != null;
@@ -150,6 +162,7 @@ public final class VelocityCheck implements TimelineListener {
             sawTick1Step = false;
             sawTick2Step = false;
             ticksSinceAck = 0;
+            verticalHeld = null;
         }
 
         void resetSession() {
@@ -207,7 +220,10 @@ public final class VelocityCheck implements TimelineListener {
             case ClientboundPacket.Login ignored -> state.resetSession();
             case ClientboundPacket.Respawn ignored -> state.resetSession();
             case ClientboundPacket.Unmodeled u when "minecraft:start_configuration".equals(u.type()) -> state.resetSession();
-            case ClientboundPacket.PlayerPosition ignored -> state.reset();
+            case ClientboundPacket.PlayerPosition ignored -> {
+                reportVerticalHeld(session, state);
+                state.reset();
+            }
             case ClientboundPacket.PlayerAbilities a -> {
                 state.flying = a.flying();
                 state.mayFly = a.mayFly();
@@ -314,7 +330,7 @@ public final class VelocityCheck implements TimelineListener {
                         if (world == null || world.hasUnlocatedPrediction() || state.exempt() || self.mayBeCreativeOrSpectator() || self.mayRide()) {
                             state.clearKb();
                         } else {
-                            boolean vert = effVy >= MIN_VERTICAL_KB && hasOpenAirAbove(world, prev.baseX(), prev.baseY(), prev.baseZ());
+                            boolean vert = effVy >= MIN_VERTICAL_KB && hasOpenAirAbove(world, prev.baseX(), prev.baseY(), prev.baseZ(), combined.y());
                             boolean sameDirHoriz = (prev.vx() * pk.x() + prev.vz() * pk.z()) >= -1.0e-6;
                             boolean horiz = prev.horizontalCandidate() && sameDirHoriz && horizMag >= MIN_HORIZONTAL_KB && effVy > 0.0
                                     && hasOpenAirBox(world, prev.baseX(), prev.baseY(), prev.baseZ())
@@ -366,7 +382,7 @@ public final class VelocityCheck implements TimelineListener {
             return;
         }
         double effVy = additive ? v.y() - EXPLOSION_GRAVITY_SLACK : v.y();
-        boolean vert = effVy >= MIN_VERTICAL_KB && hasOpenAirAbove(world, state.lastX, state.lastY, state.lastZ);
+        boolean vert = effVy >= MIN_VERTICAL_KB && hasOpenAirAbove(world, state.lastX, state.lastY, state.lastZ, v.y());
         double horizMag = Math.hypot(v.x(), v.z());
         boolean horizEligible = !additive || state.lastHorizStep <= 1.0e-3;
         // Vanilla Player.maybeBackOffFromEdge runs whenever movement.y <= 0 and the player is sneaking
@@ -542,8 +558,8 @@ public final class VelocityCheck implements TimelineListener {
             return;
         }
         boolean vertReady = active.verticalCandidate() && !state.movedUpSinceKb
-                && hasOpenAirAbove(world, active.baseX(), active.baseY(), active.baseZ())
-                && hasOpenAirAbove(world, state.lastX, state.lastY, state.lastZ);
+                && hasOpenAirAbove(world, active.baseX(), active.baseY(), active.baseZ(), active.rawVy())
+                && hasOpenAirAbove(world, state.lastX, state.lastY, state.lastZ, active.rawVy());
         double expectedHorizMin = expectedHorizontalMinimum(state, active, world);
         boolean horizReady = active.horizontalCandidate() && !state.horizCollisionSinceKb
                 && Double.isFinite(expectedHorizMin)
@@ -565,7 +581,13 @@ public final class VelocityCheck implements TimelineListener {
             return;
         }
         state.ticksSinceAck++;
-        if (state.ticksSinceAck >= 2) {
+        if (state.ticksSinceAck < 2) {
+            // Remembered for a server teleport that cuts the wait short (reportVerticalHeld)
+            boolean held = vertReady && "motion".equals(active.source());
+            state.verticalHeld = held ? active : null;
+            state.verticalHeldSeq = tickEnd.sequence();
+            state.verticalHeldNano = tickEnd.nanoTime();
+        } else {
             PendingKb kb = state.activeAcked;
             double maxRise = state.maxVerticalRise;
             double maxProj = state.maxHorizProj;
@@ -579,29 +601,14 @@ public final class VelocityCheck implements TimelineListener {
             if (!reportVert && !reportHoriz && !reportDelayed) {
                 return;
             }
-            if (state.lastReportNanos != Long.MIN_VALUE && tickEnd.nanoTime() - state.lastReportNanos < REPORT_INTERVAL_NANOS) {
-                return;
-            }
-            Admissibility admissibility = state.admissibility.evaluate(kb.sentSeq());
-            if (!admissibility.admissible()) {
-                sink.rejected(session, ID, admissibility);
+            Admissibility admissibility = admissibleReport(session, state, kb, tickEnd.nanoTime());
+            if (admissibility == null) {
                 return;
             }
             Map<String, String> details = new TreeMap<>();
             details.put("source", kb.source());
             if (reportVert) {
-                boolean partial = !stayedOnGround || maxRise > 1.0e-3;
-                String reason = partial ? "partial-vertical-knockback" : "ignored-vertical-knockback";
-                details.put("reason", reason);
-                details.put("sentVy", String.format(Locale.ROOT, "%.4f", kb.vy()));
-                details.put("maxRise", String.format(Locale.ROOT, "%.4f", maxRise));
-                details.put("baseY", String.format(Locale.ROOT, "%.4f", kb.baseY()));
-                details.put("currentY", String.format(Locale.ROOT, "%.4f", state.lastY));
-                sink.accept(session, new Evidence(
-                        ID, VERSION, EvidenceClass.ADVANTAGE_PROOF,
-                        kb.sentSeq(), tickEnd.sequence(), kb.sentNano(), tickEnd.nanoTime(),
-                        String.format(Locale.ROOT, "%s vy=%.4f (maxRise=%.4f at y=%.2f)", reason, kb.vy(), maxRise, state.lastY),
-                        details, admissibility));
+                acceptVertical(session, kb, maxRise, stayedOnGround, state.lastY, tickEnd.sequence(), tickEnd.nanoTime(), admissibility);
             } else if (reportHoriz) {
                 boolean partial = maxProj > 1.0e-3;
                 String reason = partial ? "partial-horizontal-knockback" : "ignored-horizontal-knockback";
@@ -634,6 +641,60 @@ public final class VelocityCheck implements TimelineListener {
             }
             state.lastReportNanos = tickEnd.nanoTime();
         }
+    }
+
+    /**
+     * A server teleport ({@code PlayerPosition}, e.g. a {@code SETBACK_POSITION} mitigation of another check) resets
+     * the state before the second post-acknowledgement tick can conclude. The vertical claim is already settled
+     * by the first one: the acknowledged {@code SetEntityMotion} set the client's motion to exactly {@code vy}
+     * before that tick, and with every block from the feet to {@code y + 1.8 + vy} air above the footprint
+     * (the vertical axis collides first) a vanilla client rose by the full {@code vy} in that tick. That tick
+     * ended before the teleport was even sent, so the client could not have handled it yet. Ticks after it can
+     * only raise {@code maxVerticalRise}, so the second tick could never have withdrawn the claim.
+     */
+    private void reportVerticalHeld(PlayerSession session, State state) {
+        PendingKb kb = state.verticalHeld;
+        if (kb == null || kb != state.activeAcked || state.movedUpSinceKb) {
+            return;
+        }
+        Admissibility admissibility = admissibleReport(session, state, kb, state.verticalHeldNano);
+        if (admissibility == null) {
+            return;
+        }
+        acceptVertical(session, kb, state.maxVerticalRise, state.lastOnGround, state.lastY,
+                state.verticalHeldSeq, state.verticalHeldNano, admissibility);
+        state.lastReportNanos = state.verticalHeldNano;
+    }
+
+    /** The admissibility to report {@code kb} with at {@code nanoTime}, or {@code null} while rate-limited or inadmissible. */
+    private Admissibility admissibleReport(PlayerSession session, State state, PendingKb kb, long nanoTime) {
+        if (state.lastReportNanos != Long.MIN_VALUE && nanoTime - state.lastReportNanos < REPORT_INTERVAL_NANOS) {
+            return null;
+        }
+        Admissibility admissibility = state.admissibility.evaluate(kb.sentSeq());
+        if (!admissibility.admissible()) {
+            sink.rejected(session, ID, admissibility);
+            return null;
+        }
+        return admissibility;
+    }
+
+    private void acceptVertical(PlayerSession session, PendingKb kb, double maxRise, boolean stayedOnGround, double currentY,
+            long endSeq, long endNano, Admissibility admissibility) {
+        boolean partial = !stayedOnGround || maxRise > 1.0e-3;
+        String reason = partial ? "partial-vertical-knockback" : "ignored-vertical-knockback";
+        Map<String, String> details = new TreeMap<>();
+        details.put("source", kb.source());
+        details.put("reason", reason);
+        details.put("sentVy", String.format(Locale.ROOT, "%.4f", kb.vy()));
+        details.put("maxRise", String.format(Locale.ROOT, "%.4f", maxRise));
+        details.put("baseY", String.format(Locale.ROOT, "%.4f", kb.baseY()));
+        details.put("currentY", String.format(Locale.ROOT, "%.4f", currentY));
+        sink.accept(session, new Evidence(
+                ID, VERSION, EvidenceClass.ADVANTAGE_PROOF,
+                kb.sentSeq(), endSeq, kb.sentNano(), endNano,
+                String.format(Locale.ROOT, "%s vy=%.4f (maxRise=%.4f at y=%.2f)", reason, kb.vy(), maxRise, currentY),
+                details, admissibility));
     }
 
     private static double expectedHorizontalMinimum(State state, PendingKb kb, ClientWorld world) {
@@ -688,13 +749,22 @@ public final class VelocityCheck implements TimelineListener {
         return true;
     }
 
-    private static boolean hasOpenAirAbove(ClientWorld world, double x, double y, double z) {
-        if (world == null || !Double.isFinite(x) || !Double.isFinite(y) || !Double.isFinite(z)) {
+    /**
+     * Whether every block the standing {@code 0.6x1.8} box at {@code (x, y, z)} can touch while rising by
+     * {@code rise} is air (at least the three blocks from the feet up): no ceiling caps the rise, no fluid,
+     * cobweb, powder snow or climbable slows it.
+     */
+    private static boolean hasOpenAirAbove(ClientWorld world, double x, double y, double z, double rise) {
+        if (world == null || !Double.isFinite(x) || !Double.isFinite(y) || !Double.isFinite(z) || !Double.isFinite(rise)) {
             return false;
         }
         int minBx = (int) Math.floor(x - FOOTPRINT_HALF_WIDTH);
         int maxBx = (int) Math.floor(x + FOOTPRINT_HALF_WIDTH);
         int by = (int) Math.floor(y);
+        int top = Math.max(by + 2, (int) Math.floor(y + PLAYER_HEIGHT + Math.max(0.0, rise)));
+        if (top - by > MAX_OPEN_AIR_BLOCKS) {
+            return false;
+        }
         int minBz = (int) Math.floor(z - FOOTPRINT_HALF_WIDTH);
         int maxBz = (int) Math.floor(z + FOOTPRINT_HALF_WIDTH);
         for (int bx = minBx; bx <= maxBx; bx++) {
@@ -702,8 +772,8 @@ public final class VelocityCheck implements TimelineListener {
                 if (!world.isLoaded(bx >> 4, bz >> 4)) {
                     return false;
                 }
-                for (int dy = 0; dy <= 2; dy++) {
-                    if (world.settledBlockState(bx, by + dy, bz) != AIR_STATE) {
+                for (int cy = by; cy <= top; cy++) {
+                    if (world.settledBlockState(bx, cy, bz) != AIR_STATE) {
                         return false;
                     }
                 }
