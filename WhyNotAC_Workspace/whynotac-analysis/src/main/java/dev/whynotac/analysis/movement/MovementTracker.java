@@ -64,6 +64,10 @@ import java.util.Set;
  *       client's zeroing threshold would have moved it beyond the send threshold) and its vertical motion is
  *       one tick of gravity (slow falling's, if on; never under levitation); the rest follows from the world,
  *       checked by running the step once more.</li>
+ *   <li>a player knocked back from the ground ({@link #knockbackAnchor}): the packet replaces the motion whole, the
+ *       position is the one the client sent in its last tick (or before ticks it certainly stood still in), and the
+ *       rest is read from what it sent or branched; the knockback's own tick is then checked like any tracked one,
+ *       so a client that takes only part of it is found at once.</li>
  * </ul>
  */
 public final class MovementTracker {
@@ -347,6 +351,20 @@ public final class MovementTracker {
     private boolean pendingTeleportAccepted;
     private TpStage1 tpStage1;
     private boolean tickCertainlyOnFoot;
+    /**
+     * The tick before ({@link #knockbackAnchor}): its window, what the client had sent before it, whether it was certainly
+     * on foot, whether the client accepted a teleport in it, and whether what it sent last was known at its end.
+     */
+    private long previousMust = Long.MIN_VALUE;
+    private long previousMay = Long.MIN_VALUE;
+    private Hypothesis.Sent sentBeforePrevious;
+    private boolean previousCertainlyOnFoot;
+    private boolean previousAcceptedTeleport = true;
+    private boolean sentUnsureBefore = true;
+    /** The last tick whose keys began a forward impulse (forward without backward) after one without: it may set {@code sprintTriggerTime}. */
+    private long lastForwardStart = Long.MIN_VALUE;
+    /** Every movement packet since the last with a position said on the ground without a horizontal collision. */
+    private boolean groundedSincePosition;
     private boolean tickCertainlyRiding;
     private float baseOnFootYRot;
     private float baseOnFootXRot;
@@ -1016,6 +1034,7 @@ public final class MovementTracker {
         }
         SelfState baseBefore = base;
         Hypothesis.Sent sentBefore = baseSent;
+        sentUnsureBefore = sentUnsure; // whether the rotation and flags sent at the end of the last tick are known
         PlayerState.Keys keysBefore = sentBefore.input(); // the rider's keys in its last tick, for a horse it mounts now
         boolean sprintBefore = sentBefore.sprinting(); // and its sprint (sendIsSprintingIfNeeded: what it is after each tick on foot)
         observeBase(in); // the anchor below starts from what the client sent in this very tick
@@ -1052,6 +1071,11 @@ public final class MovementTracker {
         unresolvedUses(in);
         settleBookkeeping(number, end, in);
         base = base.withBorder(base.border().ticked(entities.lastTickRanNormally()));
+        previousMust = w[0];
+        previousMay = w[1];
+        sentBeforePrevious = sentBefore;
+        previousCertainlyOnFoot = tickCertainlyOnFoot;
+        previousAcceptedTeleport = !in.acceptedTeleports.isEmpty();
         prune();
         return result;
     }
@@ -3036,6 +3060,20 @@ public final class MovementTracker {
                 tpStage1 = tryTeleportStage1(number, tp, tpSeq, in, w, world, entities, sentBefore);
             }
         }
+        List<Hypothesis> knocked = knockbackAnchor(number, in, w, world, entities, sentBefore);
+        if (knocked != null) {
+            // the start of this very tick is known: the tick itself is checked, from the position the client sent in the last
+            clearTeleportAnchor();
+            lostFromShortAction = false;
+            hypotheses = List.copyOf(knocked);
+            since = lastPositionSequence;
+            knockbackAnchors++;
+            Tick checked = tracked(number, end, in, w, world, entities, true);
+            if (checked.outcome() == Outcome.NO_CLAIM) {
+                return new Tick(number, end.sequence(), end.nanoTime(), Outcome.UNTRACKED, lostReason, 0, since, null, null);
+            }
+            return checked;
+        }
         Hypothesis settled = baseReliable ? settleAnchor(number, in, w, world, entities) : null;
         boolean fastPostAction = false;
         if (settled == null && baseReliable && lostFromShortAction) {
@@ -3773,6 +3811,179 @@ public final class MovementTracker {
         return b.withSelf(b.self().withBorder(b.self().border().processedBefore()));
     }
 
+    /** Knockback anchors taken ({@link #knockbackAnchor}). */
+    private long knockbackAnchors;
+
+    /** How many times the tracker took up a lost player again at a knockback ({@link #knockbackAnchor}). */
+    public long knockbackAnchors() {
+        return knockbackAnchors;
+    }
+
+    private static boolean forwardImpulse(PlayerState.Keys k) {
+        return k.forward() && !k.backward(); // KeyboardInput: the forward impulse is forward minus backward
+    }
+
+    private static boolean moving(PlayerState.Keys k) {
+        return k.forward() || k.backward() || k.left() || k.right();
+    }
+
+    /**
+     * The knockback anchor: the state at the start of this tick, before the player's own tick, where the client set its
+     * motion between its last tick and this one ({@code handleSetEntityMotion}: {@code setDeltaMovement}, the packet's
+     * motion whole), so that this tick can be checked as a tracked one is. Everything else in that state is read from what
+     * the client sent or is branched:
+     * <ul>
+     * <li>the position is the one the client sent at the end of its last tick ({@code sendPosition} comes after the move,
+     * and nothing moves the player between its ticks without a packet: none of those is queued, and no teleport was
+     * accepted in either tick), or the last it sent before ticks it stood still in: ticks without keys, each one on the
+     * ground without a horizontal collision (every movement packet since said so, and the flags changing sends one), and
+     * with no position sent (fewer than the reminder's 20). Such a tick moves the player by nothing at all: with no
+     * input and nothing in the way its horizontal move is its motion, zeroed when under {@code 0.003}
+     * ({@code LivingEntity.aiStep}), and anything larger would have sent a position ({@code 2.0E-4} away); on the ground
+     * its vertical move meets the ground. The flags: on the ground, no horizontal collision (so no minor one), a vertical
+     * collision below (the ground flag is that), no fall distance ({@code checkFallDamage} resets it);</li>
+     * <li>its last keys, sprinting and rotation, sent and known; not sneaking, so standing ({@code updatePlayerPose}) in a
+     * box that fits ({@link OnFoot#cleanTeleportSpace});</li>
+     * <li>its last tick's moves stayed within the boxes at the two last positions it sent (the client is within
+     * {@code 2.0E-4} of the last it sent), or at the one it stood still at, where no fluid, climbable, trapdoor or block
+     * acting on what moves inside it is ({@link OnFoot#plainRegion}): no water, stuck speed or powder snow; the
+     * supporting block is the one under the box ({@link OnFoot#groundSupport});</li>
+     * <li>branched: the sprinting modifier's presence, each use the hands may have going on ({@link #usesAtAnchor}),
+     * {@code noJumpDelay} (0 to 10 where the last tick may have jumped: its jump key, or an auto-jump set the tick before
+     * it), {@code autoJumpTime} (1 with auto-jump on, where the last tick moved), and {@code sprintTriggerTime} (up to
+     * the window's maximum less the ticks since a forward impulse last began).</li>
+     * </ul>
+     * The motion must come from a packet the client certainly processed after its last tick (at or after that tick's
+     * window) and before this one (an exact window), with no packet in between that the base does not carry for the
+     * player: only attributes, effects, health, the time and entity data without the flags, pose or use. Null where any
+     * of that fails, or the branches exceed {@link #MAX_HYPOTHESES}.
+     */
+    private List<Hypothesis> knockbackAnchor(long number, TickInput in, long[] w, ClientWorld world, ClientEntities entities,
+            Hypothesis.Sent sentBefore) {
+        Hypothesis.Sent twoBack = sentBeforePrevious;
+        if (!baseReliable || !base.ticking() || w[0] != w[1] || number == 0 || lastPositionTick == Long.MIN_VALUE || twoBack == null
+                || !tickCertainlyOnFoot || !previousCertainlyOnFoot || previousAcceptedTeleport || !in.acceptedTeleports.isEmpty()
+                || previousMay == Long.MIN_VALUE || previousMust < queueBase || base.outOfScope() != null || base.spinAttack() || spinMayRun > 0
+                || sentUnsure || sentUnsureBefore || baseMayGlide || lastGlideStart != Long.MIN_VALUE && lastBaseFlags < lastGlideStart
+                || !base.speed().sprintLayoutCanonical() || base.vehicle() != -1 || pendingTeleport != null || tpStage1 != null
+                || dismountTeleport != null || dismountedPendingTeleport) {
+            return null;
+        }
+        PlayerState.Keys keys = sentBefore.input(); // the keys of the client's last tick
+        double x = sentBefore.x();
+        double y = sentBefore.y();
+        double z = sentBefore.z();
+        boolean sentLast = lastPositionTick == number - 1;
+        long unsent = number - 1 - lastPositionTick;
+        if (!sentLast && (unsent >= 20 || keylessTicks < unsent || !groundedSincePosition)) {
+            return null;
+        }
+        if (!sentBefore.onGround() || sentBefore.horizontalCollision() || keys.shift() || x != lastX || y != lastY || z != lastZ) {
+            return null;
+        }
+        long motion = -1;
+        for (long i = previousMust; i < w[0]; i++) {
+            ClientboundPacket packet = pendingAt(i).packet();
+            if (packet instanceof ClientboundPacket.SetEntityMotion m && m.entityId() == selfId) {
+                motion = i;
+                continue;
+            }
+            if (!aboutSelf(packet) && !touchesOwnMotion(packet)) {
+                continue;
+            }
+            boolean carried = switch (packet) {
+                case ClientboundPacket.UpdateAttributes ignored -> true; // the base's; the modifier's presence is branched
+                case ClientboundPacket.MobEffect ignored -> true;
+                case ClientboundPacket.RemoveMobEffect ignored -> true;
+                case ClientboundPacket.SetHealth ignored -> true;
+                case ClientboundPacket.SetTime ignored -> true;
+                case ClientboundPacket.SetEntityData data -> data.entries().stream()
+                        .noneMatch(e -> e.index() == 0 || e.index() == 5 || e.index() == 6 || e.index() == 8);
+                case ClientboundPacket.RemoveEntities removed -> java.util.Arrays.stream(removed.entityIds()).noneMatch(id -> id == selfId);
+                case ClientboundPacket.SetPassengers passengers -> passengers.vehicleId() != selfId
+                        && java.util.Arrays.stream(passengers.passengerIds()).noneMatch(id -> id == selfId);
+                default -> false;
+            };
+            if (!carried) {
+                return null;
+            }
+        }
+        if (motion < previousMay) {
+            return null; // none, or the client may have processed it before its last tick
+        }
+        Vec3d knockback = ((ClientboundPacket.SetEntityMotion) pendingAt(motion).packet()).clientMotion();
+        Box at = PlayerState.Pose.STANDING.box(x, y, z);
+        Box from = sentLast ? PlayerState.Pose.STANDING.box(twoBack.x(), twoBack.y(), twoBack.z()) : at; // still: no move at all
+        double reach = 2.0E-4 + 0.01; // within the send threshold of the last position sent, and a margin
+        Box path = Box.of(Math.min(at.minX(), from.minX()), Math.min(at.minY(), from.minY()), Math.min(at.minZ(), from.minZ()),
+                Math.max(at.maxX(), from.maxX()), Math.max(at.maxY(), from.maxY()), Math.max(at.maxZ(), from.maxZ())).inflate(reach, reach, reach);
+        if (path.maxX() - path.minX() > 8.0 || path.maxY() - path.minY() > 8.0 || path.maxZ() - path.minZ() > 8.0) {
+            return null;
+        }
+        if (!base.border().known() && !base.border().farFrom(path.minX(), path.minZ(), path.maxX(), path.maxZ(), BORDER_MARGIN)) {
+            return null;
+        }
+        if (world.hasUnlocatedPrediction() || world.mayMoveEntitiesIn((int) Math.floor(path.minX()) - MOVER_MARGIN,
+                (int) Math.floor(path.minY()) - MOVER_MARGIN, (int) Math.floor(path.minZ()) - MOVER_MARGIN, (int) Math.floor(path.maxX()) + MOVER_MARGIN,
+                (int) Math.floor(path.maxY()) + MOVER_MARGIN, (int) Math.floor(path.maxZ()) + MOVER_MARGIN, lastPositionSequence)) {
+            return null;
+        }
+        View view = new View(world, entities, selfId);
+        dev.whynotac.physics.BlockPos support;
+        try {
+            // pushes change only the motion, which the packet replaced; this tick's are followed (tracked)
+            view.check(path.minX(), path.minY(), path.minZ(), path.maxX(), path.maxY(), path.maxZ(), false);
+            if (!OnFoot.cleanTeleportSpace(x, y, z, view, base.border().collision(), leatherBoots) || !OnFoot.plainRegion(path, view)) {
+                return null;
+            }
+            support = OnFoot.groundSupport(x, y, z, view, base.border().collision(), leatherBoots);
+        } catch (Colliders.Unknown | Lose e) {
+            return null;
+        }
+        if (support == null) {
+            return null;
+        }
+        boolean present = base.speed().holdsSprinting();
+        SpeedAttribute other = base.speed().setSprinting(!present);
+        if (other == null) {
+            return null;
+        }
+        PlayerState start = new PlayerState(x, y, z, knockback, sentBefore.yRot(), sentBefore.xRot(), true, false, false, true, true, 0.0,
+                sentBefore.sprinting(), present, false, PlayerState.Pose.STANDING, keys, 0, 0, 0, support, false, Vec3d.ZERO, false, false, false,
+                false, false, 0);
+        Hypothesis proto = new Hypothesis(start, base, sentBefore, Hypothesis.ALL_WINDOWS, Hypothesis.AUTO_JUMP_ANY, lockedCosineMask, baseApplied);
+        List<Hypothesis> uses = usesAtAnchor(proto);
+        if (uses == null) {
+            return null;
+        }
+        int maxNoJump = keys.jump() || moving(twoBack.input()) ? 10 : 0;
+        int maxAutoJump = moving(keys) ? 1 : 0;
+        long sinceForward = lastForwardStart == Long.MIN_VALUE ? Long.MAX_VALUE : number - 1 - lastForwardStart;
+        int maxTrigger = (int) Math.max(0L, MAX_SPRINT_WINDOW - Math.min(sinceForward, (long) MAX_SPRINT_WINDOW));
+        if ((long) uses.size() * 2L * (maxNoJump + 1L) * (maxAutoJump + 1L) * (maxTrigger + 1L) > MAX_HYPOTHESES) {
+            return null;
+        }
+        List<Hypothesis> out = new ArrayList<>();
+        for (Hypothesis u : uses) {
+            for (int noJump = 0; noJump <= maxNoJump; noJump++) {
+                for (int autoJump = 0; autoJump <= maxAutoJump; autoJump++) {
+                    for (int trigger = 0; trigger <= maxTrigger; trigger++) {
+                        PlayerState q = u.player();
+                        q = new PlayerState(q.x(), q.y(), q.z(), q.deltaMovement(), q.yRot(), q.xRot(), q.onGround(), q.horizontalCollision(),
+                                q.minorHorizontalCollision(), q.verticalCollision(), q.verticalCollisionBelow(), q.fallDistance(), q.sprinting(),
+                                q.sprintModifier(), q.crouching(), q.pose(), q.keys(), noJump, trigger, autoJump, q.support(), q.onGroundNoBlocks(),
+                                q.stuckSpeedMultiplier(), q.swimming(), q.eyeInWater(), q.fallFlying(), q.inPowderSnow(), q.inWater(), q.spinAttackTicks());
+                        Hypothesis h = new Hypothesis(q, u.self(), u.sent(), u.windowMask(), autoJump == 1 ? Hypothesis.AUTO_JUMP_ON : u.autoJumpMask(),
+                                u.cosineMask(), u.applied());
+                        out.add(h);
+                        out.add(h.withPlayer(withSprintModifier(q, !present)).withSelf(h.self().withSpeed(other)));
+                    }
+                }
+            }
+        }
+        return out;
+    }
+
     /** The settle anchor (see the class comment) for the tick just sent, or null. */
     private Hypothesis settleAnchor(long number, TickInput in, long[] w, ClientWorld world, ClientEntities entities) {
         ServerboundPacket.MovePlayer move = in.move;
@@ -4186,7 +4397,11 @@ public final class MovementTracker {
             quietSincePosition = false;
         }
         if (in.input != null) {
+            PlayerState.Keys before = currentKeys;
             currentKeys = keys(in.input);
+            if (forwardImpulse(currentKeys) && !forwardImpulse(before)) {
+                lastForwardStart = number;
+            }
         }
         ServerboundPacket.MovePlayer sentMove = in.move;
         if (!steady) {
@@ -4211,6 +4426,7 @@ public final class MovementTracker {
         keylessTicks = currentKeys.equals(PlayerState.Keys.NONE) ? keylessTicks + 1 : 0;
         ServerboundPacket.MovePlayer move = in.move;
         if (move != null) {
+            groundedSincePosition = (move.hasPosition() || groundedSincePosition) && move.onGround() && !move.horizontalCollision();
             if (move.hasPosition()) {
                 lastPositionTick = number;
                 lastPositionSequence = end.sequence();

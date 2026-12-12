@@ -320,6 +320,19 @@ saati birlikte yanlışsa bu görülmez. Değer `/whynotac stats`'ta `serverCloc
   `PlatformCos`, `Hypothesis.cosineMask`) maske olarak taşınır, yalnızca okunduklarında dallanır; maskeleri dışında aynı
   durumlar birleşir. Süzülen bir tikte hâlâ olası platformlar o eğimdeki kosinüslerine göre gruplanır, her farklı
   kosinüs bir adımdır (çoğu eğimde hepsi aynıdır). Bir oturumda CPU değişmez: bir kez ayrılan platform geri gelmez.
+- **Knockback çapası (`knockbackAnchor`):** takip kaybolmuşken yerdeki oyuncuya gelen `SetEntityMotion`, client'ın son
+  tikiyle bu tiki arasında kesin işlendiyse (son tikin penceresinden sonra, bu tikin kesin penceresinden önce; aradaki
+  oyuncu paketleri yalnızca tabanın taşıdıkları: nitelik, efekt, can, zaman, bayrak/poz/kullanım içermeyen varlık
+  verisi, başka varlıkların kaldırılması) hareketi bütünüyle değiştirir. Konum client'ın son tikinde gönderdiği (ya da
+  tuşsuz, yerde, çarpışmasız, konum göndermeden durduğu tiklerden önceki son gönderdiği: öyle bir tik oyuncuyu hiç
+  kıpırdatmaz, `0.003` altı hareket sıfırlanır, üstü konum gönderirdi), bayraklar gönderdikleri (yerde, yatay çarpışma
+  yok), son tikin hareketi iki son gönderilen konumun kutuları içinde ve orada sıvı, tırmanılan blok, tuzak kapısı ya da
+  içinden geçeni etkileyen blok yok (`OnFoot.plainRegion`), destek bloğu kutunun altındaki (`OnFoot.groundSupport`).
+  Koşma niteliği, ellerin olası kullanımları, `noJumpDelay`, `autoJumpTime` ve `sprintTriggerTime` dallanır (en çok
+  `MAX_HYPOTHESES`). Knockback'in kendi tiki izlenen bir tik gibi denetlenir: hareketin yalnızca bir kısmını uygulayan
+  client (`0.985` yatay da) o tikte bulunur. Gerçek bir hileli kayıtta (Prestige velocity, yatay `%88..%99.5`) 29
+  gözlemlenebilir vuruşun 27'sinde bulgu; aynı oturumun hilesiz vuruşları (28) ve dürüst kayıtlardaki 79 vuruş
+  izlenirken gölgede denenen çapayla hep açıklandı.
 - **Süzülme:** client `START_FALL_FLYING`'i tam olarak `tryToStartFallFlying` başardığında gönderir; paket varsa adım
   bir süzülme eşyasıyla, yoksa eşyasız çalışır (envanter gerekmez). Paket tikte birden çoksa, ya da paket
   varken adım süzülmeye başlamıyorsa (yerde, zaten süzülürken) ya da adım başlıyorken paket yoksa tick açıklanmaz.

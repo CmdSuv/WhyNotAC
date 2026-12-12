@@ -3107,6 +3107,86 @@ class MovementCheckTest {
     }
 
     /** A velocity module that keeps nearly all of the knockback: the tick it moves with is still not the vanilla one. */
+    /**
+     * Loses the player with a finding (a move no vanilla client makes), then walks on for longer than the reports'
+     * interval (too short a run for its anchor) and stops: nothing to go on.
+     */
+    private void loseWithAFinding() throws Colliders.Unknown {
+        ticks(10, NONE, 30.0F);
+        tick(NONE, 30.0F, 0.0F, new Vec3d(0.3, 0.0, 0.0));
+        assertEquals(MovementTracker.Outcome.UNEXPLAINED, ticks.getLast().outcome(), String.valueOf(ticks.getLast()));
+        assertEquals(1, evidence.size());
+        evidence.clear();
+        ticks(17, FORWARD, 30.0F);
+        ticks(4, NONE, 30.0F);
+        assertEquals(MovementTracker.Outcome.UNTRACKED, ticks.getLast().outcome(), String.valueOf(ticks.getLast()));
+    }
+
+    /** A knockback the client handles before its next tick, applying {@code horizontal} and {@code vertical} of it; that tick. */
+    private MovementTracker.Tick knockback(Vec3d knockback, double horizontal, double vertical) throws Colliders.Unknown {
+        out(ClientboundPacket.SetEntityMotion.received(SELF, knockback));
+        sync();
+        Vec3d motion = ClientboundPacket.SetEntityMotion.received(SELF, knockback).clientMotion();
+        player = withDelta(player, new Vec3d(motion.x() * horizontal, motion.y() * vertical, motion.z() * horizontal));
+        tick(NONE, 30.0F, 0.0F, Vec3d.ZERO);
+        return ticks.getLast();
+    }
+
+    @org.junit.jupiter.params.ParameterizedTest
+    @org.junit.jupiter.params.provider.CsvSource({"1.0,1.0,EXPLAINED", "0.985,1.0,UNEXPLAINED", "1.0,0.999,UNEXPLAINED", "0.6,0.6,UNEXPLAINED"})
+    void aKnockbackTakesUpALostPlayerStandingStillAndChecksItsTick(double horizontal, double vertical, MovementTracker.Outcome expected)
+            throws Exception {
+        loseWithAFinding();
+        ticks(3, NONE, 30.0F);
+        MovementTracker.Tick hit = knockback(new Vec3d(0.4, 0.36, -0.2), horizontal, vertical);
+        assertEquals(1L, tracker.knockbackAnchors(), String.valueOf(hit));
+        assertEquals(expected, hit.outcome(), String.valueOf(hit));
+        assertEquals(expected == MovementTracker.Outcome.UNEXPLAINED ? 1 : 0, evidence.size(), String.valueOf(evidence));
+        if (expected == MovementTracker.Outcome.EXPLAINED) {
+            int from = ticks.size();
+            ticks(15, NONE, 30.0F); // the flight, the landing, the slide: tracked
+            assertTrue(ticks.subList(from, ticks.size()).stream().allMatch(t -> t.outcome() == MovementTracker.Outcome.EXPLAINED),
+                    String.valueOf(ticks.subList(from, ticks.size())));
+            assertEquals(List.of(), evidence);
+        }
+    }
+
+    @org.junit.jupiter.params.ParameterizedTest
+    @org.junit.jupiter.params.provider.CsvSource({"1.0,EXPLAINED", "0.99,UNEXPLAINED"})
+    void aKnockbackTakesUpALostPlayerWalkingFromThePositionItSentInItsLastTick(double horizontal, MovementTracker.Outcome expected)
+            throws Exception {
+        loseWithAFinding();
+        ticks(3, NONE, 30.0F);
+        assertEquals(MovementTracker.Outcome.EXPLAINED, knockback(new Vec3d(0.4, 0.36, -0.2), 1.0, 1.0).outcome());
+        while (!player.onGround()) {
+            tick(NONE, 30.0F, 0.0F, Vec3d.ZERO);
+        }
+        tick(NONE, 30.0F, 0.0F, new Vec3d(0.0, 0.0, 0.05)); // lost again, sliding on the ground
+        assertEquals(MovementTracker.Outcome.UNEXPLAINED, ticks.getLast().outcome(), String.valueOf(ticks.getLast()));
+        evidence.clear();
+        ticks(20, FORWARD, 30.0F); // it walks, sending its position each tick; the hit comes as it lets go
+        MovementTracker.Tick hit = knockback(new Vec3d(-0.3, 0.36, 0.25), horizontal, 1.0);
+        assertEquals(2L, tracker.knockbackAnchors(), String.valueOf(hit));
+        assertEquals(expected, hit.outcome(), String.valueOf(hit));
+        assertEquals(expected == MovementTracker.Outcome.UNEXPLAINED ? 1 : 0, evidence.size(), String.valueOf(evidence));
+    }
+
+    @Test
+    void aKnockbackTheClientMayHaveHandledBeforeItsLastTickAnchorsNothing() throws Exception {
+        loseWithAFinding();
+        ticks(3, NONE, 30.0F);
+        sync();
+        Vec3d knockback = new Vec3d(0.4, -0.1, -0.2); // down: it stays on the ground, its next tick sending its position
+        out(ClientboundPacket.SetEntityMotion.received(SELF, knockback));
+        int after = ping();
+        player = withDelta(player, ClientboundPacket.SetEntityMotion.received(SELF, knockback).clientMotion());
+        tick(NONE, 30.0F, 0.0F, Vec3d.ZERO); // the ping after it not answered yet: handled before this tick or after it, not known
+        acknowledge(after);
+        ticks(2, NONE, 30.0F);
+        assertEquals(0L, tracker.knockbackAnchors(), String.valueOf(ticks.subList(ticks.size() - 3, ticks.size())));
+        assertEquals(List.of(), evidence);
+    }
+
     @org.junit.jupiter.params.ParameterizedTest
     @org.junit.jupiter.params.provider.CsvSource({"0.999,1.0", "1.0,0.999", "0.95,0.95"})
     void knockbackTheClientAppliedOnlyInPartIsAFinding(double horizontal, double vertical) throws Exception {

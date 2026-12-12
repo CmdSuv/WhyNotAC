@@ -371,14 +371,22 @@ public final class OnFoot {
                 return false;
             }
         }
+        return plainRegion(standing.inflate(0.01, 0.01, 0.01), world);
+    }
+
+    /**
+     * Whether no block {@code region} meets holds a fluid, is climbable or a trapdoor, or acts on what moves inside it
+     * (cobweb, sweet berry bush, powder snow, honey block, bubble column: {@code entityInside}). A player whose moves of a
+     * tick stayed within such a region leaves it with no stuck speed, out of water and powder snow, and not climbing.
+     */
+    public static boolean plainRegion(Box region, Colliders.World world) throws Colliders.Unknown {
         BlockStates states = world.states();
-        Box margin = standing.inflate(0.01, 0.01, 0.01);
-        int x0 = Colliders.floor(margin.minX());
-        int x1 = Colliders.floor(margin.maxX());
-        int y0 = Colliders.floor(margin.minY());
-        int y1 = Colliders.floor(margin.maxY());
-        int z0 = Colliders.floor(margin.minZ());
-        int z1 = Colliders.floor(margin.maxZ());
+        int x0 = Colliders.floor(region.minX());
+        int x1 = Colliders.floor(region.maxX());
+        int y0 = Colliders.floor(region.minY());
+        int y1 = Colliders.floor(region.maxY());
+        int z0 = Colliders.floor(region.minZ());
+        int z1 = Colliders.floor(region.maxZ());
         for (int bx = x0; bx <= x1; bx++) {
             for (int by = y0; by <= y1; by++) {
                 for (int bz = z0; bz <= z1; bz++) {
@@ -394,6 +402,19 @@ public final class OnFoot {
             }
         }
         return true;
+    }
+
+    /**
+     * {@code Entity.checkSupportingBlock} for a player whose move ended on the ground at {@code (x, y, z)}, standing and
+     * not sneaking: the block found under its box, which is the supporting block whatever the move was. Null where none is
+     * found (the block then depends on the move). The fall distance before the landing is not known: a shape that reads it
+     * (powder snow's) ends the claim.
+     */
+    public static BlockPos groundSupport(double x, double y, double z, Colliders.World world, Border border, Boolean leatherBoots)
+            throws Colliders.Unknown {
+        Box box = PlayerState.Pose.STANDING.box(x, y, z);
+        Box below = Box.of(box.minX(), box.minY() - 1.0E-6, box.minZ(), box.maxX(), box.minY(), box.maxZ());
+        return Colliders.supportingBlock(world, new Colliders.Context(y, false, x, z, border, Double.NaN, leatherBoots), below, x, y, z);
     }
 
     /**
