@@ -94,7 +94,27 @@ ilerletmek. Her adımı doğrula, commit'le, push'la, CI'ın yeşil kaldığın�
 
 ---
 
-## 3. Bugünkü durum (2026-11-27, dürüst özet)
+## 3. Bugünkü durum
+
+### 3.0 Güncelleme (2026-12-13)
+
+- **§7'deki P0-1..P0-5, P1 ve P2 kapandı:** P0-1 `1588e4c`, P0-2 `0ec972b`, P0-3 `0796bb3`, P0-4 `9a3d3d8`,
+  P0-5 `16a413e`; P1 `d1e1312`, `1b71c3e`, `9140263` (`SOUNDNESS.md`'de 15 kanıt kontrolü kural kural);
+  P2 `d1dd352`. Açık olanlar P3'ten itibaren ve aşağıdaki iki madde.
+- **Sahibin canlı testleri (aimbot, autoclicker):** sahip kendi sunucusunda hile istemcisiyle oynayıp `.wnrec`
+  kayıtlarını gönderiyor. Bu kayıtlar depoya **eklenmez** (DATA-02 onayı yok); yalnızca çalışma dizininde incelenir.
+  - **Aimbot:** `aim-pattern` v5 `combat-lattice-break` (oyuncunun kendi fare kafesinin dışına çıkan savaş
+    dönüşleri) sahibin aimbot kayıtlarında bildiriyor, dürüst kayıtlarında `0`. Sınır: dönüşlerini fare adımına
+    yuvarlayan ("GCD fix") bir aimbot bu sinyalden kaçar; `target-lock` yalnızca gecikmesiz kilidi yakalar.
+  - **Autoclicker:** sahibin son kaydındaki tıklayıcı 10–17 CPS, hiçbir tikte iki tık yok, aralıklar 1–2 tik
+    (630 tık). Tik çözünürlüğünde düzenli tıklayan bir insandan ayırt edilemiyor; v1 de yakalamıyordu. Önceki
+    kayıttaki ~13 CPS tıklayıcı milisaniye titreşimi eklediği için "sabit gecikme" (dengeli/Sturm dizisi) testi de
+    tutmadı. Bunu ayıracak bir S sinyali ancak dürüst hızlı tıklama kayıtlarıyla kalibre edilebilir; sahipten
+    hile kapalı 30–60 sn elle hızlı tıklama kaydı istendi, gelmedi. Tahminle eşik koyma.
+- **Dağıtım:** derlenmiş eklenti depoda `dist/WhyNotAC.jar`; her kod değişikliğinde yeniden derle
+  (`./gradlew :whynotac-paper:jar`), kopyala, commit'le ve sahibe gönder.
+
+### 3.1 2026-11-27 özeti
 
 - **Son commit:** `15c0f31` (dalın ucu), CI tamamen yeşil, PR `mergeable_state: clean`, inceleme bekliyor.
 - **İyi olanlar:** varsayılanlar güvenli; S/D'nin ceza ağırlığı 0; hareket motoru gerçek istemciyle bit bit aynı
@@ -208,6 +228,9 @@ tools/realclient/run_realclient.sh <work-dir>     # 25–40 dk; resmi 1.21.11 is
 ---
 
 ## 7. Açık işler (öncelik sırasıyla)
+
+> 2026-12-13: P0, P1 ve P2 tamamlandı (commit'ler §3.0'da); aşağıda kayıt için duruyor. Sıradaki iş P3'ten başlar,
+> önce sahibin canlı test raporlarına (§3.0) bak.
 
 ### P0 — İncelemede bulunan 5 sağlamlık açığını kapat (her biri ayrı commit + test)
 
@@ -333,6 +356,5 @@ configuration fazına dönüş (Velocity); kare başına 10 tik; donmalar; eriş
 
 1. `git fetch` + `git merge --ff-only` ile dalı güncelle; `git log --oneline -5` ile durumu gör.
 2. Bu belgeyi ve `docs/DECISIONS.md`, `docs/POLICY.md`, `docs/SOUNDNESS.md`'yi oku (yalnızca bunları).
-3. **P0-3** ile başla (en küçük ve kesin): kuralı düzelt, test ekle, ilgili testi çalıştır, commit + push, CI'ı izle.
-4. Sonra P0-2, P0-4, P0-5, P0-1 (P0-1 için önce testle doğrula). Her birinden sonra sahibe kısa Türkçe rapor.
-5. Ardından P1 denetimine geç ve sonuçları `SOUNDNESS.md`'ye işle.
+3. P0–P2 kapandı (§3.0). Sahibin yeni bir canlı test raporu ya da kaydı varsa önce onu ele al; yoksa P3'ten devam et.
+4. Her adımdan sonra sahibe kısa Türkçe rapor.
