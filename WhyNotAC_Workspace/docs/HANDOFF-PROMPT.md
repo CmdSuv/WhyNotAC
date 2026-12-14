@@ -117,8 +117,12 @@ ilerletmek. Her adımı doğrula, commit'le, push'la, CI'ın yeşil kaldığın�
   çapayı kilitliyordu. Yarasa hiçbir şeyi itmez ve itilmez (Paper 1.21.11 bayt kodu: `Bat.isCollidable(boolean)`
   false, `doPush`/`pushEntities` boş). `ClientEntities.TOUCHES_NOTHING` ile dışlandı: o kayıtta EXPLAINED
   %79,8 → %93,3; hileli kayıtta %66,0 → %77,4; UNEXPLAINED ve bütün kanıt sayıları aynı; regresyon kayıtları değişmedi.
-  Kalan en büyük takipsiz kalem gerçek oyunda yine "unknown block" (bir tiklik kayıptan sonra uzun süre çapa yok);
-  sıradaki adım o kayıtlarda hangi çapa koşulunun tutmadığını ölçmek.
+  O bir tiklik kaybın kendisi: kırılan kamışın yanındaki kamış, kazı tahmininde "tepki veren komşu" sayılıp
+  bilinmiyordu. `SugarCaneBlock`/`CactusBlock.updateShape` yalnızca tik planlar (istemci çalıştırmaz) ve durumu aynen
+  döndürür (aynı bayt kodu), `FallingBlock` gibi; veri bayrağı `UPDATE_KEEPS_BLOCK` eklendi (sunucu kayıt testi ve
+  gerçek istemci dökümü doğrular). Dürüst kayıtta %93,3 → %95,3, hileli kayıtta %77,4 → %82,6; UNEXPLAINED ve kanıt
+  sayıları yine aynı, regresyon kayıtları değişmedi. Kalan takipsiz kalem: yakında konumu tam bilinmeyen başka bir
+  oyuncu (`mayHavePusherNear`: "minecraft:player whose position is not known exactly"); sıradaki adım bunu ölçmek.
 - **Dağıtım:** derlenmiş eklenti depoda `dist/WhyNotAC.jar`; her kod değişikliğinde yeniden derle
   (`./gradlew :whynotac-paper:jar`), kopyala, commit'le ve sahibe gönder.
 

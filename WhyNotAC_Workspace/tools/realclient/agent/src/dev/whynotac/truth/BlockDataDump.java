@@ -49,7 +49,8 @@ public final class BlockDataDump {
             "net.minecraft.world.InteractionHand", "net.minecraft.world.phys.BlockHitResult", "net.minecraft.world.item.context.BlockPlaceContext",
             "net.minecraft.world.level.LevelReader", "net.minecraft.world.level.ScheduledTickAccess", "net.minecraft.util.RandomSource",
             "net.minecraft.world.level.redstone.Orientation", "net.minecraft.world.level.LevelAccessor", "net.minecraft.world.entity.LivingEntity",
-            "net.minecraft.world.level.block.SnowyDirtBlock", "net.minecraft.world.level.block.FallingBlock");
+            "net.minecraft.world.level.block.SnowyDirtBlock", "net.minecraft.world.level.block.FallingBlock",
+            "net.minecraft.world.level.block.SugarCaneBlock", "net.minecraft.world.level.block.CactusBlock");
 
     /**
      * Where the outline is compared with the origin's ({@link BlockStates#MOVING_OUTLINE}): an offset is a hash of the
@@ -141,7 +142,8 @@ public final class BlockDataDump {
         Class<?> blockClass = cls(BLOCK);
         // BlockStates.UPDATE_KEEPS_BLOCK: the updateShape overrides read to keep the block (reactive[0] is updateShape)
         java.util.Set<Class<?>> keepingUpdateShape = Set.of(cls("net.minecraft.world.level.block.SnowyDirtBlock"),
-                cls("net.minecraft.world.level.block.FallingBlock"));
+                cls("net.minecraft.world.level.block.FallingBlock"), cls("net.minecraft.world.level.block.SugarCaneBlock"),
+                cls("net.minecraft.world.level.block.CactusBlock"));
         ShapeReader shapes = new ShapeReader(axes);
         Method toAabbs = method(VOXEL, "toAabbs()");
         java.lang.reflect.Constructor<?> newPos = cls(POS).getConstructor(int.class, int.class, int.class);

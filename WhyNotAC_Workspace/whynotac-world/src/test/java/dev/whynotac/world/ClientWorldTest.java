@@ -887,6 +887,27 @@ class ClientWorldTest {
     }
 
     @Test
+    void aBreakNextToSugarCaneOrCactusLeavesThemWhereTheyAre() {
+        // their updateShape only schedules a tick where they can no longer stand, which the client does not run: the cane
+        // above the broken one and the cane and cactus beside it stay until the server's changes come
+        int cane = STATES.firstStateOf("minecraft:sugar_cane");
+        int cactus = STATES.firstStateOf("minecraft:cactus");
+        airWorld();
+        put(3, 64, 0, DIRT);
+        put(3, 65, 0, cane);
+        put(3, 66, 0, cane);
+        put(4, 65, 0, cane);
+        put(3, 65, 1, cactus);
+        sync();
+        in(dig(ServerboundPacket.PlayerAction.Action.STOP_DESTROY_BLOCK, 3, 65, 0, 4));
+        assertNull(world.possibleStates(3, 65, 0), "the broken block: the client's prediction");
+        assertArrayEquals(STATES.statesOfBlock(cane), world.possibleStates(3, 66, 0));
+        assertArrayEquals(STATES.statesOfBlock(cane), world.possibleStates(4, 65, 0));
+        assertArrayEquals(STATES.statesOfBlock(cactus), world.possibleStates(3, 65, 1));
+        assertArrayEquals(new int[] {DIRT}, world.possibleStates(3, 64, 0));
+    }
+
+    @Test
     void aBreakOfABlockWithHooksOfItsOwnLeavesItsNeighboursUnknown() {
         // a door's playerWillDestroy, a redstone ore's attack: code of their own around the client's break
         airWorld();

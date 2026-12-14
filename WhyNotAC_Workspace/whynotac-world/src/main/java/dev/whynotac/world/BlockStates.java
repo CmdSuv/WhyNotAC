@@ -111,7 +111,9 @@ public final class BlockStates {
     /**
      * {@link #NEIGHBOUR_REACTIVE}, and every such method the class declares is one read in the decompiled 1.21.11 source
      * to leave the block what it is (only its properties may change): {@code SnowyDirtBlock.updateShape} (snowy from the
-     * block above) and {@code FallingBlock.updateShape} (schedules a tick, which the client does not run).
+     * block above), and {@code FallingBlock.updateShape}, {@code SugarCaneBlock.updateShape} and
+     * {@code CactusBlock.updateShape} (schedule a tick, the last two only where {@code canSurvive} fails, which the client
+     * does not run, then return the state given: the 1.21.11 Paper jar's bytecode).
      */
     public static final int UPDATE_KEEPS_BLOCK = 1 << 18;
     /**

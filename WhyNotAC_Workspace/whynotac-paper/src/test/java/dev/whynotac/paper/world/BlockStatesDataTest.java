@@ -153,7 +153,12 @@ class BlockStatesDataTest {
         return out;
     }
 
-    /** As {@code BlockDataDump.keepsBlock}: the reactive methods declared are updateShape in SnowyDirtBlock or FallingBlock only. */
+    /** The classes whose updateShape is read to keep the block ({@code BlockDataDump}'s keepingUpdateShape). */
+    private static final java.util.Set<Class<?>> KEEPING_UPDATE_SHAPE = java.util.Set.of(net.minecraft.world.level.block.SnowyDirtBlock.class,
+            net.minecraft.world.level.block.FallingBlock.class, net.minecraft.world.level.block.SugarCaneBlock.class,
+            net.minecraft.world.level.block.CactusBlock.class);
+
+    /** As {@code BlockDataDump.keepsBlock}: the reactive methods declared are updateShape in {@link #KEEPING_UPDATE_SHAPE} only. */
     private static boolean keepsBlock(Class<?> k) {
         boolean any = false;
         for (Class<?> c = k; c != Block.class && c != null; c = c.getSuperclass()) {
@@ -165,8 +170,7 @@ class BlockStatesDataTest {
                 } catch (NoSuchMethodException e) {
                     continue;
                 }
-                if (!m.getName().equals("updateShape")
-                        || c != net.minecraft.world.level.block.SnowyDirtBlock.class && c != net.minecraft.world.level.block.FallingBlock.class) {
+                if (!m.getName().equals("updateShape") || !KEEPING_UPDATE_SHAPE.contains(c)) {
                     return false;
                 }
                 any = true;
