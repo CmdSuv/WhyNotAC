@@ -111,6 +111,14 @@ ilerletmek. Her adımı doğrula, commit'le, push'la, CI'ın yeşil kaldığın�
     kayıttaki ~13 CPS tıklayıcı milisaniye titreşimi eklediği için "sabit gecikme" (dengeli/Sturm dizisi) testi de
     tutmadı. Bunu ayıracak bir S sinyali ancak dürüst hızlı tıklama kayıtlarıyla kalibre edilebilir; sahipten
     hile kapalı 30–60 sn elle hızlı tıklama kaydı istendi, gelmedi. Tahminle eşik koyma.
+- **P4 (kapsam), 2026-12-14:** sahibin dürüst canlı kaydında tiklerin %20'si takipsizdi: suda şeker kamışı kırınca
+  bir tiklik kayıp, ardından 110 sn yeniden çapalanamama. Neden: çapa korumasındaki `mayHavePusherNear` her canlıyı
+  itici sayıyordu; konumunu istemci kendisi değiştirdiği için kaybedilen asılı yarasalar (64 blok içinde, ör. y=-1'de)
+  çapayı kilitliyordu. Yarasa hiçbir şeyi itmez ve itilmez (Paper 1.21.11 bayt kodu: `Bat.isCollidable(boolean)`
+  false, `doPush`/`pushEntities` boş). `ClientEntities.TOUCHES_NOTHING` ile dışlandı: o kayıtta EXPLAINED
+  %79,8 → %93,3; hileli kayıtta %66,0 → %77,4; UNEXPLAINED ve bütün kanıt sayıları aynı; regresyon kayıtları değişmedi.
+  Kalan en büyük takipsiz kalem gerçek oyunda yine "unknown block" (bir tiklik kayıptan sonra uzun süre çapa yok);
+  sıradaki adım o kayıtlarda hangi çapa koşulunun tutmadığını ölçmek.
 - **Dağıtım:** derlenmiş eklenti depoda `dist/WhyNotAC.jar`; her kod değişikliğinde yeniden derle
   (`./gradlew :whynotac-paper:jar`), kopyala, commit'le ve sahibe gönder.
 

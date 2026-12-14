@@ -2715,10 +2715,24 @@ public final class ClientEntities {
                 && base.z() > minZ - radius && base.z() < maxZ + radius;
     }
 
-    /** Living entities are pushable (armour stands too, conservatively), boats collide and push, minecarts push. */
+    /**
+     * Living entities are pushable (armour stands too, conservatively), boats collide and push, minecarts push. A bat
+     * ({@code TOUCHES_NOTHING}) does none of it.
+     */
     private boolean pushesOrCollides(String type) {
-        return types.kind(type).living() || collidesOrPushesItself(type);
+        return !TOUCHES_NOTHING.contains(type) && (types.kind(type).living() || collidesOrPushesItself(type));
     }
+
+    /**
+     * Living types that never move another entity or are moved by one: {@code Bat.isPushable} is false (the 1.21.11
+     * Paper jar's bytecode, where Paper routes it through {@code Bat.isCollidable(boolean)}, which returns false), so no
+     * {@code pushEntities} ({@code EntitySelector.pushableBy}) and no boat ({@code canVehicleCollide}) takes it; its own
+     * {@code pushEntities} and {@code doPush} are empty (same bytecode); and like every living entity it cannot be
+     * collided with ({@code canBeCollidedWith}). On the client a living entity's {@code pushEntities} only pushes players.
+     * The client moves a resting bat itself ({@code ClientMotion.LIVING}), so the replica loses its position, but where
+     * it is never matters to the player's movement.
+     */
+    static final Set<String> TOUCHES_NOTHING = Set.of("minecraft:bat");
 
     /**
      * Types that stop the player's movement or push it otherwise than {@link #pushers} follows: boats collide

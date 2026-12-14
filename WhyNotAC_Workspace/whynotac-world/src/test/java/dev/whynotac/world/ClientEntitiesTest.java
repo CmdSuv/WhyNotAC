@@ -978,6 +978,23 @@ class ClientEntitiesTest {
     }
 
     @Test
+    void aBatWhoseRestingPlaceTheClientSetsNeitherPushesNorStopsThePlayer() {
+        out(add(30, "minecraft:bat", 5.5, 64.0, 5.5));
+        sync();
+        tick();
+        // Bat.tick moves a resting bat on the client: the replica does not claim to know where it is
+        assertTrue(states(30).stream().noneMatch(ClientEntities.PossibleState::positionKnown));
+        assertFalse(entities.mayHavePusherNear(1, 5.0, 63.5, 5.0, 6.0, 66.0, 6.0, 64.0));
+        assertFalse(entities.mayHaveVehicleColliderNear(1, 99, 5.0, 63.5, 5.0, 6.0, 66.0, 6.0, 64.0));
+
+        // a living entity that does push still counts at the same place
+        out(add(31, "minecraft:zombie", 5.5, 64.0, 5.5));
+        sync();
+        tick();
+        assertTrue(entities.mayHavePusherNear(1, 5.0, 63.5, 5.0, 6.0, 66.0, 6.0, 64.0));
+    }
+
+    @Test
     void registeredProbeDecoyHiddenFromCombatReplicaButStillCountsAsPusher() {
         assertTrue(!entities.mayHavePusherNear(1, 4.5, 63.5, 4.5, 5.5, 66.0, 5.5, 64.0));
 
