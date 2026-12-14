@@ -2790,7 +2790,8 @@ public final class ClientEntities {
      * client may hold (the candidates, after any prefix of the window since): present, at an exact position, of the
      * type's exact size, and not moved by its tick in that client tick (not ticked, or ticked from where it is now: a
      * boat the client does not control moves by interpolation alone), so its box stood through the whole tick, whichever
-     * side of the player's tick its own came on. Null when not known ({@link #whyNotKnown}): every collider
+     * side of the player's tick its own came on; or moved by a tick that certainly came after the player's
+     * ({@link #tickedAfterSelf}) from an exact start, where the player's tick met it. Null when not known ({@link #whyNotKnown}): every collider
      * {@link #mayHaveColliderNear} counts but these, a boat lost or whose position is not taken from the packets near the
      * box, one not exact or moving, or one the client may or may not hold there. Its pushes are {@link #pushers}'.
      */
@@ -2839,10 +2840,17 @@ public final class ClientEntities {
                         whyNotKnown = type + " of a size not known";
                         return null;
                     }
+                    boolean moved = st.ticked && !(st.hasTickStart && st.rStart == 0.0 && Double.compare(st.sx, st.x) == 0
+                            && Double.compare(st.sy, st.y) == 0 && Double.compare(st.sz, st.z) == 0);
+                    // moved in its tick, which came after the player's: the player's met it where that tick started
+                    boolean after = moved && st.hasTickStart && tickedAfterSelf(st);
+                    double bx = after ? st.sx : st.x;
+                    double by = after ? st.sy : st.y;
+                    double bz = after ? st.sz : st.z;
                     float highHalf = high.width() / 2.0F;
-                    double r = st.rPos;
-                    if (!((st.x - highHalf) - r <= maxX && (st.x + highHalf) + r >= minX && st.y - r <= maxY && (st.y + high.height()) + r >= minY
-                            && (st.z - highHalf) - r <= maxZ && (st.z + highHalf) + r >= minZ)) {
+                    double r = after ? st.rStart : st.rPos;
+                    if (!((bx - highHalf) - r <= maxX && (bx + highHalf) + r >= minX && by - r <= maxY && (by + high.height()) + r >= minY
+                            && (bz - highHalf) - r <= maxZ && (bz + highHalf) + r >= minZ)) {
                         apart = true; // cannot meet the box
                         continue;
                     }
@@ -2851,14 +2859,13 @@ public final class ClientEntities {
                         whyNotKnown = type + " whose box is not known exactly";
                         return null;
                     }
-                    if (!st.tickedKnown || st.ticked && !(st.hasTickStart && st.rStart == 0.0 && Double.compare(st.sx, st.x) == 0
-                            && Double.compare(st.sy, st.y) == 0 && Double.compare(st.sz, st.z) == 0)) {
+                    if (!st.tickedKnown || moved && !after) {
                         whyNotKnown = type + " that may have moved in its tick";
                         return null;
                     }
                     float half = high.width() / 2.0F;
-                    Solid solid = new Solid(track.id, new Vec3d(st.x, st.y, st.z),
-                            new EntitySizes.Box(st.x - half, st.y, st.z - half, st.x + half, st.y + high.height(), st.z + half));
+                    Solid solid = new Solid(track.id, new Vec3d(bx, by, bz),
+                            new EntitySizes.Box(bx - half, by, bz - half, bx + half, by + high.height(), bz + half));
                     if (found != null && !found.equals(solid)) {
                         whyNotKnown = type + " whose possible states differ";
                         return null;
@@ -3135,6 +3142,14 @@ public final class ClientEntities {
             return null;
         }
         return new Pusher(id, st.x, st.z, st.player || TAMABLE.contains(type) || st.uuid == null ? null : st.uuid.toString());
+    }
+
+    /**
+     * Whether {@code st} certainly ticks after the client's own player: it joined the client's tick list after the player
+     * did ({@code EntityTickList}, linked; see {@link #pushers}), the player's creation certainly processed.
+     */
+    private boolean tickedAfterSelf(State st) {
+        return selfCreated < ledger.certain() && st.addedSeq > selfCreated;
     }
 
     /** {@link #push}: not known, and why. */

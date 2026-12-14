@@ -146,6 +146,13 @@ ilerletmek. Her adımı doğrula, commit'le, push'la, CI'ın yeşil kaldığın�
   (`ClientEntities.carriedThrough`). İniş çapası da artık izlenen tikin akışını izler (önce tiklenen itmeler,
   `checkSurroundings`, simülasyon, sonra tiklenen itmeler: tekne yanındaki oyuncuyu iter). realclient-local
   14079 → 14146; diğer kayıtlar, UNEXPLAINED ve kanıtlar aynı.
+  Ardından hareket eden tekne: inişten sonra sunucu suda yüzen tekneye küçük bir `EntityPositionSync` gönderiyor
+  (y'de ~1e-8), istemci 3 adımda interpolasyon yapıyor ve "tekne tikinde hareket etmiş olabilir" diye izleme
+  kayboluyordu. İstemci varlıkları tik listesine katılış sırasıyla tikler (`EntityTickList`); oyuncudan sonra eklenen
+  tekne oyuncudan sonra tiklenir, yani oyuncunun hareketi teknenin kutusunu tik başındaki konumunda görür
+  (`ClientEntities.tickedAfterSelf`, `pushers` ile aynı kural; başlangıç yarıçapı `rStart` sıfır olmalı). Sıra
+  bilinmiyorsa (respawn öncesinden kalan tekne) eskisi gibi bilinmez. realclient-local 14146 → 14205; diğer kayıtlar,
+  UNEXPLAINED ve kanıtlar aynı.
 - **Dağıtım:** derlenmiş eklenti depoda `dist/WhyNotAC.jar`; her kod değişikliğinde yeniden derle
   (`./gradlew :whynotac-paper:jar`), kopyala, commit'le ve sahibe gönder.
 

@@ -5222,4 +5222,40 @@ class MovementCheckTest {
         assertFalse(pushedOnSlab);
         assertTrue(player.x() > 4.5 && player.y() == 64.0, String.valueOf(player));
     }
+
+    /**
+     * Standing on a boat the server moves a little (as a boat floating after a dismount): the client interpolates it in the
+     * boat's own tick, after the player's (it joined the tick list later), so each of the player's ticks meets its box where
+     * the boat's last tick left it.
+     */
+    @Test
+    void standingOnABoatThatInterpolatesIsFollowed() throws Exception {
+        int bottomSlab = STATES.stateOf("minecraft:stone_slab", "type=bottom,waterlogged=false");
+        place(2, 64, 0, bottomSlab);
+        solidBoat(41, 3.5, 64.0, 0.5);
+        ticks(5, NONE, -90.0F);
+        while (!(player.y() == 64.5625 && player.x() > 3.2)) {
+            tick(FORWARD, -90.0F, 0.0F, Vec3d.ZERO);
+        }
+        ticks(10, NONE, -90.0F);
+        assertEquals(64.5625, player.y(), String.valueOf(player));
+        Vec3d target = new Vec3d(3.51, 64.0 - 1.0E-8, 0.5);
+        out(new ClientboundPacket.EntityPositionSync(41, target, Vec3d.ZERO, 0.0F, 0.0F, false));
+        sync();
+        int start = ticks.size();
+        double[] at = boats.getFirst();
+        for (int steps = 3; steps > 0; steps--) {
+            tick(NONE, -90.0F, 0.0F, Vec3d.ZERO); // the player's tick, then the boat's: InterpolationHandler.interpolate
+            double d = 1.0 / steps;
+            boats.set(0, new double[] {VanillaMath.lerp(d, at[0], target.x()), VanillaMath.lerp(d, at[1], target.y()), VanillaMath.lerp(d, at[2], target.z())});
+            at = boats.getFirst();
+        }
+        ticks(5, NONE, -90.0F);
+        List<MovementTracker.Tick> still = ticks.subList(start, ticks.size());
+        assertTrue(still.stream().allMatch(t -> t.outcome() == MovementTracker.Outcome.EXPLAINED), String.valueOf(still));
+        assertEquals(List.of(), evidence);
+        assertEquals(64.5625, player.y(), String.valueOf(player)); // 1.0E-8 above the boat's top: below Shapes.collide's 1.0E-7
+        tick(NONE, -90.0F, 0.0F, new Vec3d(0.0, 0.25, 0.0));
+        assertTrue(count(MovementTracker.Outcome.UNEXPLAINED) >= 1, String.valueOf(ticks.subList(start, ticks.size())));
+    }
 }

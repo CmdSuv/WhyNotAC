@@ -199,17 +199,6 @@ class ClientPushersTest {
     }
 
     @Test
-    void aBoatMovingInItsTickIsNotSolid() {
-        out(add(5, "minecraft:oak_boat", 1.6, 64.0, 0.5));
-        sync();
-        tick();
-        out(new ClientboundPacket.EntityPositionSync(5, new Vec3d(1.7, 64.0, 0.5), Vec3d.ZERO, 0.0F, 0.0F, true));
-        sync();
-        tick(); // the interpolation's first step moves it
-        assertNull(solids());
-    }
-
-    @Test
     void livingEntitiesAreNoColliders() {
         out(add(5, "minecraft:villager", 0.9, 64.0, 0.6));
         sync();
@@ -278,6 +267,42 @@ class ClientPushersTest {
         assertTrue(entities.mayHaveColliderNear(SELF, BOX[0] - 0.6, BOX[1], BOX[2], BOX[3] + 0.6, BOX[4], BOX[5], 64.0), "where it was sent");
     }
 
+    /**
+     * A boat added after the player ticks after it ({@code EntityTickList}): one interpolating moves only once the
+     * player's tick is over, so the player's met its box where its own tick started.
+     */
+    @Test
+    void aBoatInterpolatingAfterThePlayerStandsWhereItsTickStarted() {
+        out(add(5, "minecraft:oak_boat", 1.8, 64.0, 0.5));
+        sync();
+        tick();
+        out(new ClientboundPacket.EntityPositionSync(5, new Vec3d(1.5, 64.0, 0.5), Vec3d.ZERO, 0.0F, 0.0F, true));
+        sync();
+        tick();
+        List<ClientEntities.Solid> solids = solids();
+        assertEquals(1, solids.size(), entities.whyNotKnown());
+        assertEquals(new Vec3d(1.8, 64.0, 0.5), solids.get(0).position());
+        tick();
+        assertEquals(List.of(new ClientEntities.Solid(5, new Vec3d(1.7, 64.0, 0.5), new EntitySizes.Box(1.7 - 0.6875, 64.0, 0.5 - 0.6875,
+                1.7 + 0.6875, 64.5625, 0.5 + 0.6875))), solids());
+    }
+
+    /** A boat from before the player was made may have joined the tick list on either side of it. */
+    @Test
+    void aBoatInterpolatingFromBeforeTheRespawnIsNotKnown() {
+        out(add(5, "minecraft:oak_boat", 1.8, 64.0, 0.5));
+        sync();
+        tick();
+        out(new ClientboundPacket.Respawn(OVERWORLD, 0, 0));
+        sync();
+        tick();
+        assertEquals(1, solids().size(), "still");
+        out(new ClientboundPacket.EntityPositionSync(5, new Vec3d(1.5, 64.0, 0.5), Vec3d.ZERO, 0.0F, 0.0F, true));
+        sync();
+        tick();
+        assertNull(solids());
+        assertEquals("minecraft:oak_boat that may have moved in its tick", entities.whyNotKnown());
+    }
     /**
      * A boat the player sent each tick it rode was not discarded in those ticks (a vehicle discarded in its tick takes
      * its passengers off before LocalPlayer.tick would send): released, it is there, where it was last sent.
