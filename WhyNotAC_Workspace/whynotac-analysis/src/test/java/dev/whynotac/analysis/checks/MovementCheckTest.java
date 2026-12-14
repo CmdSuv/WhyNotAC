@@ -3893,6 +3893,32 @@ class MovementCheckTest {
     }
 
     @Test
+    void aLostPlayerStandingStillNearAVillagerThatDoesNotTouchItIsAnchored() throws Exception {
+        loseWithAFinding();
+        villager(100, player.x() + 1.6, player.y(), player.z()); // a block between their boxes: no push in any tick
+        int from = ticks.size();
+        ticks(45, NONE, 30.0F);
+        List<MovementTracker.Tick> still = ticks.subList(from, ticks.size());
+        assertTrue(still.stream().anyMatch(t -> "anchored: standing still".equals(t.reason())), String.valueOf(still));
+        walkAround();
+        assertEquals(List.of(), evidence);
+        List<MovementTracker.Tick> after = ticks.subList(from, ticks.size());
+        assertTrue(after.stream().noneMatch(t -> t.outcome() == MovementTracker.Outcome.UNEXPLAINED || t.outcome() == MovementTracker.Outcome.NO_CLAIM),
+                String.valueOf(after));
+    }
+
+    @Test
+    void aLostPlayerStandingStillWhereAVillagerPushesItIsNotAnchored() throws Exception {
+        loseWithAFinding();
+        ignorePushes = true; // the client drops the villager's push: it stands still where a vanilla one is pushed away
+        villager(100, player.x() + 0.5, player.y(), player.z());
+        int from = ticks.size();
+        ticks(45, NONE, 30.0F);
+        assertTrue(ticks.subList(from, ticks.size()).stream().allMatch(t -> t.outcome() == MovementTracker.Outcome.UNTRACKED),
+                String.valueOf(ticks.subList(from, ticks.size())));
+    }
+
+    @Test
     void aTeamThatNeverCollidesKeepsThePlayerFromBeingPushed() throws Exception {
         out(new ClientboundPacket.SetPlayerTeam("calm", ClientboundPacket.SetPlayerTeam.ADD, "NEVER", List.of("me")));
         sync();

@@ -4038,7 +4038,7 @@ public final class MovementTracker {
             if (!base.border().known() && !base.border().farFrom(box.minX(), box.minZ(), box.maxX(), box.maxZ(), BORDER_MARGIN)) {
                 return null;
             }
-            view.check(box.minX(), box.minY(), box.minZ(), box.maxX(), box.maxY(), box.maxZ(), true);
+            view.checkStill(box.minX(), box.minY(), box.minZ(), box.maxX(), box.maxY(), box.maxZ());
             OnFoot.Conditions conditions = new OnFoot.Conditions(base.foodAllowsSprint(), OnFoot.DEFAULT_SPRINT_WINDOW, false, base.speed(), base.effects(),
                     null, false, PlatformCos.X86_64, base.border().collision(), leatherBoots).withSpinAttack(base.spinAttack());
             PlayerState first = OnFoot.tick(guess, PlayerState.Keys.NONE, view, conditions);
@@ -4573,6 +4573,30 @@ public final class MovementTracker {
                     : entities.mayHaveColliderNear(self, minX - ENTITY_MARGIN, minY - ENTITY_MARGIN, minZ - ENTITY_MARGIN, maxX + ENTITY_MARGIN,
                     maxY + ENTITY_MARGIN, maxZ + ENTITY_MARGIN, UNKNOWN_ENTITY_RADIUS)) {
                 throw new Lose(living ? "an entity that may push the player is near" : "an entity that may collide with the player is near");
+            }
+            movers(minX, minY, minZ, maxX, maxY, maxZ);
+        }
+
+        /**
+         * {@link #check} for the box of a player that stood still before the tick and after it (the settle anchor): the
+         * colliders as there, and the living entities by the push model the tracked ticks follow
+         * ({@link ClientEntities#pushers}): none whose tick in the client's last tick, before the player's or after it, met
+         * the box. A push in an earlier tick, or in this one before the player's, either moved the player (the anchor
+         * requires the position repeated) or left no motion: {@code LivingEntity.aiStep} zeroes a component below 0.003
+         * before the move, and {@code Entity.move} one that met a wall. The one the anchor cannot see is a push after the
+         * player's tick in this one, which this rules out exactly where {@link #check} rules out every living entity
+         * within {@link #ENTITY_MARGIN}.
+         */
+        void checkStill(double minX, double minY, double minZ, double maxX, double maxY, double maxZ) throws Lose {
+            if (entities.mayHaveColliderNear(self, minX - ENTITY_MARGIN, minY - ENTITY_MARGIN, minZ - ENTITY_MARGIN, maxX + ENTITY_MARGIN,
+                    maxY + ENTITY_MARGIN, maxZ + ENTITY_MARGIN, UNKNOWN_ENTITY_RADIUS)) {
+                throw new Lose("an entity that may collide with the player is near");
+            }
+            for (boolean beforeSelf : new boolean[] {true, false}) {
+                List<ClientEntities.Pusher> pushers = entities.pushers(self, minX, minY, minZ, maxX, maxY, maxZ, beforeSelf, UNKNOWN_ENTITY_RADIUS);
+                if (pushers == null || !pushers.isEmpty()) {
+                    throw new Lose("an entity that may push the player is near");
+                }
             }
             movers(minX, minY, minZ, maxX, maxY, maxZ);
         }

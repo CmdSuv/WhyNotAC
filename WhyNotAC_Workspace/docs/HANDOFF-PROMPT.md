@@ -121,8 +121,12 @@ ilerletmek. Her adımı doğrula, commit'le, push'la, CI'ın yeşil kaldığın�
   bilinmiyordu. `SugarCaneBlock`/`CactusBlock.updateShape` yalnızca tik planlar (istemci çalıştırmaz) ve durumu aynen
   döndürür (aynı bayt kodu), `FallingBlock` gibi; veri bayrağı `UPDATE_KEEPS_BLOCK` eklendi (sunucu kayıt testi ve
   gerçek istemci dökümü doğrular). Dürüst kayıtta %93,3 → %95,3, hileli kayıtta %77,4 → %82,6; UNEXPLAINED ve kanıt
-  sayıları yine aynı, regresyon kayıtları değişmedi. Kalan takipsiz kalem: yakında konumu tam bilinmeyen başka bir
-  oyuncu (`mayHavePusherNear`: "minecraft:player whose position is not known exactly"); sıradaki adım bunu ölçmek.
+  sayıları yine aynı, regresyon kayıtları değişmedi. Ardından kalan 509 tiklik boşluk: durağan çapa, oyuncunun kutusuna
+  1,2 blok uzakta duran (konumu kesin) başka oyuncu yüzünden kurulamıyordu; çapa her canlıyı `ENTITY_MARGIN` (1,5 blok)
+  içinde reddediyordu. Artık izlenen tiklerin kesin itme modelini kullanıyor (`View.checkStill` → `pushers`, önce/sonra;
+  gerekçe SOUNDNESS §movement). Dürüst kayıtta %95,3 → %98,45, hileli kayıtta %82,6 → %90,4, ci-397905e +9 tik;
+  UNEXPLAINED aynı (0 / 30). Tek yeni kanıt: 12-10 yerel E2E kaydında (`mayfly` verilmeden bir dakika önce alınmış)
+  sondanın yürümeden W basması: gerçek ihlal; canlı E2E'de sonda uçabildiği için yaya modeli iddia etmez.
 - **Dağıtım:** derlenmiş eklenti depoda `dist/WhyNotAC.jar`; her kod değişikliğinde yeniden derle
   (`./gradlew :whynotac-paper:jar`), kopyala, commit'le ve sahibe gönder.
 
