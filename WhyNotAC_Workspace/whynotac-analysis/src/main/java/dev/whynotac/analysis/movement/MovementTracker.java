@@ -3800,7 +3800,9 @@ public final class MovementTracker {
             case ClientboundPacket.PlayerRotation ignored -> quiet(b);
             case ClientboundPacket.UpdateAttributes update -> b.withSelf(b.self().withAttributes(update.attributes()));
             case ClientboundPacket.SetEntityData data -> {
-                quietSincePosition = false;
+                if (!healthOnly(data)) {
+                    quietSincePosition = false;
+                }
                 boolean noGravity = b.self().noGravity();
                 for (ClientboundPacket.SetEntityData.DataEntry e : data.entries()) {
                     switch (e.index()) {
@@ -3825,6 +3827,28 @@ public final class MovementTracker {
             case ClientboundPacket.Untranslatable ignored -> quiet(b);
             default -> apply(b, packet);
         };
+    }
+
+    /** {@code LivingEntity.DATA_HEALTH_ID}: the second living entry after {@code Entity}'s eight (1.21.11 bytecode, definition order). */
+    private static final int DATA_HEALTH = 9;
+
+    /**
+     * Whether the player's entity data only sets its health, above 0 (natural regeneration sends it every few ticks). The
+     * client reads its own health only against 0 ({@code LivingEntity.isImmobile}, {@code isAlive}, {@code baseTick},
+     * {@code isAffectedByPotions}, the touch in {@code Player.aiStep}) and to heal, hurt or clamp it (decompiled 1.21.11
+     * client), so a player standing still stays settled through it.
+     */
+    private static boolean healthOnly(ClientboundPacket.SetEntityData data) {
+        if (data.dropped() != 0 || data.entries().isEmpty()) {
+            return false;
+        }
+        for (ClientboundPacket.SetEntityData.DataEntry e : data.entries()) {
+            if (e.index() != DATA_HEALTH || e.kind() != ClientboundPacket.SetEntityData.Kind.FLOAT
+                    || !(Float.intBitsToFloat((int) e.value()) > 0.0F)) {
+                return false;
+            }
+        }
+        return true;
     }
 
     private Hypothesis quiet(Hypothesis b) {

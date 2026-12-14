@@ -132,6 +132,12 @@ ilerletmek. Her adımı doğrula, commit'le, push'la, CI'ın yeşil kaldığın�
   görünümden okuyup bulamıyordu; artık istemcinin o tikte tutabileceği durumlardan okur (`clientType`: araç bulunan
   her durum aynı tipte olmalı; bulunmayan durum istemcinin henüz işlemediği kaldırmadan sonradır). Boat-mount
   14128 → 14210, tam parkur 20174 → 20216; UNEXPLAINED ve kanıtlar aynı.
+  Ardından durağan çapa: oyuncunun kendi varlık verisi (`SetEntityData`) her gelişte "sessizliği" bozuyordu; doğal can
+  yenilenmesi 10 tikte bir yalnızca sağlığı (indeks 9, `DATA_HEALTH_ID`) gönderdiğinden duran oyuncu 20 tiklik konum
+  hatırlatmaları arasında hiç sessiz kalmıyordu (Nether'e respawn sonrası 78 tik). İstemci kendi sağlığını yalnızca 0'a
+  karşı okur (1.21.11 istemci bayt kodu: `isImmobile`, `isAlive`, `baseTick`, `isAffectedByPotions`, `Player.aiStep`
+  dokunma dalı); artık yalnızca 0'dan büyük sağlık taşıyan veri sessizliği bozmaz. Hileli +20, realclient-local +32,
+  ci-397905e +38 tik; UNEXPLAINED ve kanıtlar aynı.
 - **Dağıtım:** derlenmiş eklenti depoda `dist/WhyNotAC.jar`; her kod değişikliğinde yeniden derle
   (`./gradlew :whynotac-paper:jar`), kopyala, commit'le ve sahibe gönder.
 

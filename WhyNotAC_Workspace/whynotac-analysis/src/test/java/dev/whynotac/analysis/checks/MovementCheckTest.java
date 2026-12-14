@@ -3918,6 +3918,49 @@ class MovementCheckTest {
                 String.valueOf(ticks.subList(from, ticks.size())));
     }
 
+    /** The player's own entity data, as natural regeneration sends it ({@code LivingEntity.DATA_HEALTH_ID}), with {@code more} after it; handled before the next tick. */
+    private void healthData(float health, ClientboundPacket.SetEntityData.DataEntry... more) {
+        List<ClientboundPacket.SetEntityData.DataEntry> entries = new ArrayList<>();
+        entries.add(new ClientboundPacket.SetEntityData.DataEntry(9, ClientboundPacket.SetEntityData.Kind.FLOAT, Float.floatToRawIntBits(health)));
+        entries.addAll(List.of(more));
+        out(new ClientboundPacket.SetEntityData(SELF, entries, 0));
+        sync();
+    }
+
+    @Test
+    void aLostPlayerStandingStillWhileItsHealthRegeneratesIsAnchored() throws Exception {
+        loseWithAFinding();
+        int from = ticks.size();
+        for (int i = 0; i < 6; i++) {
+            healthData(10.0F + i);
+            ticks(10, NONE, 30.0F);
+        }
+        List<MovementTracker.Tick> still = ticks.subList(from, ticks.size());
+        assertTrue(still.stream().anyMatch(t -> "anchored: standing still".equals(t.reason())), String.valueOf(still));
+        walkAround();
+        assertEquals(List.of(), evidence);
+        List<MovementTracker.Tick> after = ticks.subList(from, ticks.size());
+        assertTrue(after.stream().noneMatch(t -> t.outcome() == MovementTracker.Outcome.UNEXPLAINED || t.outcome() == MovementTracker.Outcome.NO_CLAIM),
+                String.valueOf(after));
+    }
+
+    @Test
+    void aLostPlayerStandingStillThroughOtherEntityDataIsNotAnchored() throws Exception {
+        loseWithAFinding();
+        int from = ticks.size();
+        for (int i = 0; i < 6; i++) {
+            // the living flags with it (DATA_LIVING_ENTITY_FLAGS: an item in use)
+            healthData(10.0F + i, new ClientboundPacket.SetEntityData.DataEntry(8, ClientboundPacket.SetEntityData.Kind.BYTE, 1));
+            ticks(10, NONE, 30.0F);
+        }
+        for (int i = 0; i < 6; i++) {
+            healthData(0.0F); // LivingEntity.isImmobile: a dying player is held still
+            ticks(10, NONE, 30.0F);
+        }
+        assertTrue(ticks.subList(from, ticks.size()).stream().allMatch(t -> t.outcome() == MovementTracker.Outcome.UNTRACKED),
+                String.valueOf(ticks.subList(from, ticks.size())));
+    }
+
     @Test
     void aTeamThatNeverCollidesKeepsThePlayerFromBeingPushed() throws Exception {
         out(new ClientboundPacket.SetPlayerTeam("calm", ClientboundPacket.SetPlayerTeam.ADD, "NEVER", List.of("me")));
