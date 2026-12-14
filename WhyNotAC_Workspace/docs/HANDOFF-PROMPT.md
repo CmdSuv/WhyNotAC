@@ -138,6 +138,14 @@ ilerletmek. Her adımı doğrula, commit'le, push'la, CI'ın yeşil kaldığın�
   karşı okur (1.21.11 istemci bayt kodu: `isImmobile`, `isAlive`, `baseTick`, `isAffectedByPotions`, `Player.aiStep`
   dokunma dalı); artık yalnızca 0'dan büyük sağlık taşıyan veri sessizliği bozmaz. Hileli +20, realclient-local +32,
   ci-397905e +38 tik; UNEXPLAINED ve kanıtlar aynı.
+  Ardından tekneden iniş: oyuncunun sürdüğü tekne her tikte "dünyanın altına düşüp silinmiş olabilir" dalı alıyordu,
+  bu yüzden bırakılan tekne "orada olabilir de olmayabilir de" sayılıyor ve teknenin yanına inen oyuncu çapalanamıyordu.
+  O tikte `MoveVehicle` gönderildiyse istemci tekneyi tik boyunca sürdü: tikinde silinen araç yolcularını önce indirir
+  (`Entity.setRemoved` → `stopRiding`, 1.21.11 istemci bayt kodu) ve `LocalPlayer.tick` göndermez; gönderilen konum
+  `minY - 64` üstündeyse (`handleMoveVehicle` yanıtı kontrolden önceki konumdur) silinme dalı açılmaz
+  (`ClientEntities.carriedThrough`). İniş çapası da artık izlenen tikin akışını izler (önce tiklenen itmeler,
+  `checkSurroundings`, simülasyon, sonra tiklenen itmeler: tekne yanındaki oyuncuyu iter). realclient-local
+  14079 → 14146; diğer kayıtlar, UNEXPLAINED ve kanıtlar aynı.
 - **Dağıtım:** derlenmiş eklenti depoda `dist/WhyNotAC.jar`; her kod değişikliğinde yeniden derle
   (`./gradlew :whynotac-paper:jar`), kopyala, commit'le ve sahibe gönder.
 

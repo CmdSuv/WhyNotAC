@@ -1872,6 +1872,10 @@ public final class ClientEntities {
                 out.add(s);
                 return;
             }
+            if (!s.kind.living() && s.rideLost && carriedThrough(s)) {
+                out.add(s); // still there, where the client moved it
+                return;
+            }
             if (!s.kind.living() && s.rideLost) {
                 // Wherever its ride left it, it may have fallen out of the world and been discarded (checkBelowWorld), or not.
                 // Gone, it keeps its state at its player's mount: the movement check reads that of every candidate.
@@ -1908,6 +1912,18 @@ public final class ClientEntities {
         for (int i = from; i < out.size(); i++) {
             out.get(i).ticked = true;
         }
+    }
+
+    /**
+     * Whether the client's own player certainly still rode {@code s}, a root vehicle it controls, through the client's tick
+     * now ending: the client sent a {@code MoveVehicle} in it above where the world discards an entity. Only a passenger
+     * of a root vehicle it controls sends one ({@code LocalPlayer.tick}, after the vehicle's own tick), and a vehicle
+     * discarded below the world in its tick takes its passengers off first ({@code Entity.setRemoved}: each one's
+     * {@code stopRiding}, 1.21.11 client bytecode). The one {@code handleMoveVehicle} sends back while the packets are
+     * handled, before the tick, is where the vehicle stood for the check ({@code checkBelowWorld}), hence the height.
+     */
+    private boolean carriedThrough(State s) {
+        return s.selfControls && s.vehicle == NONE && vehicleSent != null && vehicleSent.position().y() >= s.minY - 64;
     }
 
     private void tickNow(State s, long lower, List<State> out) {

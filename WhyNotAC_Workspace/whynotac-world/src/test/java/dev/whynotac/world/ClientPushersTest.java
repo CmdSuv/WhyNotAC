@@ -278,6 +278,62 @@ class ClientPushersTest {
         assertTrue(entities.mayHaveColliderNear(SELF, BOX[0] - 0.6, BOX[1], BOX[2], BOX[3] + 0.6, BOX[4], BOX[5], 64.0), "where it was sent");
     }
 
+    /**
+     * A boat the player sent each tick it rode was not discarded in those ticks (a vehicle discarded in its tick takes
+     * its passengers off before LocalPlayer.tick would send): released, it is there, where it was last sent.
+     */
+    @Test
+    void aBoatSentEveryTickOfTheRideIsNeverGone() {
+        mountBoat();
+        for (double x = 3.3; x > 2.0; x -= 0.2) {
+            controlledTick(x, 64.0, 0.5);
+            assertFalse(mayBeGone(5));
+        }
+        controlledTick(2.0, 64.0, 0.5);
+        out(new ClientboundPacket.SetPassengers(5, new int[0]));
+        sync();
+        tick();
+        assertFalse(mayBeGone(5));
+        List<ClientEntities.Solid> solids = solids();
+        assertEquals(1, solids.size());
+        assertEquals(new Vec3d(2.0, 64.0, 0.5), solids.get(0).position());
+    }
+
+    @Test
+    void aBoatRiddenThroughATickWithNoMoveVehicleMayBeGone() {
+        mountBoat();
+        controlledTick(2.2, 64.0, 0.5);
+        tick(); // nothing sent: the client may no longer have ridden it
+        assertTrue(mayBeGone(5));
+        controlledTick(2.0, 64.0, 0.5);
+        out(new ClientboundPacket.SetPassengers(5, new int[0]));
+        sync();
+        tick();
+        assertNull(solids());
+    }
+
+    @Test
+    void aBoatSentBelowTheWorldMayBeGone() {
+        mountBoat();
+        controlledTick(3.5, -128.0, 0.5); // at minY - 64: not discarded
+        assertFalse(mayBeGone(5));
+        controlledTick(3.5, -128.5, 0.5); // the reply to the server's MoveVehicle, say: discarded in its tick there
+        assertTrue(mayBeGone(5));
+    }
+
+    private void mountBoat() {
+        out(add(5, "minecraft:oak_boat", 3.5, 64.0, 0.5));
+        sync();
+        tick();
+        out(new ClientboundPacket.SetPassengers(5, new int[] {SELF}));
+        sync();
+    }
+
+    private boolean mayBeGone(int id) {
+        boolean[] gone = {false};
+        entities.forEachPossibleState(id, st -> gone[0] |= !st.present());
+        return gone[0];
+    }
     @Test
     void aBoatTheServerMayHaveMovedBeforeTheReleaseIsNotWhereThePlayerSentIt() {
         out(add(5, "minecraft:oak_boat", 3.5, 64.0, 0.5));

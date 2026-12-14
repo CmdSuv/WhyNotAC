@@ -3726,7 +3726,6 @@ public final class MovementTracker {
                         if (!baseBefore.border().known() && !baseBefore.border().farFrom(box.minX(), box.minZ(), box.maxX(), box.maxZ(), BORDER_MARGIN)) {
                             return null;
                         }
-                        view.check(box.minX(), box.minY(), box.minZ(), box.maxX(), box.maxY(), box.maxZ(), true);
                         for (boolean mod : modOpts) {
                             SelfState self = mod == present ? baseBefore : baseBefore.withSpeed(baseBefore.speed().setSprinting(mod));
                             PlayerState p = mod == present ? cand : withSprintModifier(cand, mod);
@@ -3737,7 +3736,13 @@ public final class MovementTracker {
                                 continue;
                             }
                             for (Hypothesis u : withUses) {
-                                simulate(u, in, view, anchored, steps, predictions);
+                                // the rest of the tick as a tracked one goes: the entities that tick before the
+                                // player, what it may meet, its own tick
+                                List<Hypothesis> starts = pushed(List.of(u), true, view);
+                                view.checkSurroundings(starts);
+                                for (Hypothesis start : starts) {
+                                    simulate(start, in, view, anchored, steps, predictions);
+                                }
                                 if (anchored.size() > MAX_HYPOTHESES) {
                                     return null;
                                 }
@@ -3746,11 +3751,16 @@ public final class MovementTracker {
                     }
                 }
             }
+            anchored.removeIf(h -> Double.isNaN(h.player().fallDistance()));
+            if (anchored.isEmpty()) {
+                return null;
+            }
+            // and the entities that tick after it
+            List<Hypothesis> out = merged(new LinkedHashSet<>(pushed(merged(anchored), false, view)));
+            return out.size() > MAX_HYPOTHESES ? null : List.copyOf(out);
         } catch (Lose e) {
             return null;
         }
-        anchored.removeIf(h -> Double.isNaN(h.player().fallDistance()));
-        return anchored.isEmpty() ? null : List.copyOf(merged(anchored));
     }
 
     /** What the client sent in this tick, for the base: its record of what it last sent. */
