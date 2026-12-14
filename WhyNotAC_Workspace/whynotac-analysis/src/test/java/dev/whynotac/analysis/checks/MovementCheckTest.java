@@ -4577,6 +4577,46 @@ class MovementCheckTest {
         assertTrue(count(MovementTracker.Outcome.UNEXPLAINED) >= 1, String.valueOf(ticks.subList(dismountIdx, ticks.size())));
     }
 
+    /**
+     * As a recorded dismount from a boat: the server's dismount, the boat's removal with it, reaches the client while it
+     * runs its last ride tick, after it took its packets for that tick, so the server's latest view of the boat is gone
+     * when that tick ends while the client still rode it all through.
+     */
+    @Test
+    void aDismountThatRemovesTheBoatDuringTheLastRideTickReanchorsAtOnce() throws Exception {
+        ticks(5, NONE, 30.0F);
+        boatOnGround(6.5, 6.5);
+        mount(6.5, 6.5);
+        for (int i = 0; i < 9; i++) {
+            rideTick(FORWARD, Vec3d.ZERO);
+        }
+        int before = ping(); // answered only after the ride tick: the client took nothing from here on before it
+        out(new ClientboundPacket.SetPassengers(BOAT, new int[] {}));
+        int id = ++teleportId;
+        out(new ClientboundPacket.PlayerPosition(id, new Vec3d(10.5, 64.0, 10.5), Vec3d.ZERO, 0.0F, 0.0F, Set.of(RelativeFlag.Y_ROT,
+                RelativeFlag.X_ROT, RelativeFlag.DELTA_X, RelativeFlag.DELTA_Y, RelativeFlag.DELTA_Z, RelativeFlag.ROTATE_DELTA)));
+        out(new ClientboundPacket.RemoveEntities(new int[] {BOAT}));
+        int after = ping();
+        rideTick(FORWARD, Vec3d.ZERO);
+        acknowledge(before);
+        acknowledge(after);
+        Vec3d input = Vec3d.inputVector(new Vec3d(0.0, 0.0, 0.98F), 0.02F, 30.0F);
+        Vec3d seat = new Vec3d(input.x() * 0.91F, (0.0 - 0.08) * 0.98F, input.z() * 0.91F);
+        player = new PlayerState(10.5, 64.0, 10.5, seat, 30.0F, 0.0F, false, false, false, false, false, 0.0,
+                false, false, false, PlayerState.Pose.STANDING, NONE, 0, 0, 0, null, false, Vec3d.ZERO,
+                false, false, false, false, null, 0);
+        in(new ServerboundPacket.AcceptTeleportation(id));
+        in(new ServerboundPacket.MovePlayer(10.5, 64.0, 10.5, 30.0F, 0.0F, true, true, false, false));
+        int dismountIdx = ticks.size();
+        ticks(5, FORWARD, 30.0F);
+        List<MovementTracker.Tick> post = ticks.subList(dismountIdx, ticks.size());
+        assertEquals("anchored: dismounted", post.getFirst().reason(), String.valueOf(post));
+        assertTrue(post.subList(1, post.size()).stream().allMatch(t -> t.outcome() == MovementTracker.Outcome.EXPLAINED), String.valueOf(post));
+        assertEquals(List.of(), evidence);
+        tick(FORWARD, 30.0F, 0.0F, new Vec3d(0.0, 0.25, 0.0));
+        assertTrue(count(MovementTracker.Outcome.UNEXPLAINED) >= 1, String.valueOf(ticks.subList(dismountIdx, ticks.size())));
+    }
+
     @Test
     void aDismountKeepingAMotionTheServerSetIsNotAnchoredOnTheSeat() throws Exception {
         ticks(5, NONE, 30.0F);

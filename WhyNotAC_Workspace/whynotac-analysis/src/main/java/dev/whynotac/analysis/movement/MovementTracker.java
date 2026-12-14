@@ -3522,6 +3522,31 @@ public final class MovementTracker {
     private static final double SEAT_ABOVE = 8.0;
 
     /**
+     * The type of the vehicle {@code id} the player rode all of a tick in which the client sent a passenger's packets
+     * ({@link #seatMotion}): the one every state the client may hold for it in which it is present has
+     * ({@link ClientEntities#forEachPossibleState}, the state it held in that tick among them), null where one of those is
+     * lost, has none or another, or none is present. The state it held then had the vehicle present, so a state without
+     * it is one after a removal the client had not yet processed, and is passed over. Not the server's latest
+     * ({@link ClientEntities#type}): a server that discards the vehicle with the dismount removes it there while the client
+     * still runs its last tick on it.
+     */
+    private static String clientType(ClientEntities entities, int id) {
+        String[] type = {null};
+        boolean[] known = {true, false};
+        entities.forEachPossibleState(id, st -> {
+            if (!st.present()) {
+                return;
+            }
+            if (!st.known() || st.type() == null || type[0] != null && !type[0].equals(st.type())) {
+                known[0] = false;
+            }
+            type[0] = st.type();
+            known[1] = true;
+        });
+        return known[0] && known[1] ? type[0] : null;
+    }
+
+    /**
      * {@link #seatMotion} for tick {@code number}, from what the client sent in it as a passenger: null unless the client
      * certainly rode one vehicle all the tick, with the packets it processed known, and the player's own tick in it moved as
      * {@link OnFoot#seatMotion} says. That needs, decompiled 1.21.11: its {@code MovePlayer.Rot} (sent after the player's
@@ -3564,7 +3589,7 @@ public final class MovementTracker {
             return null;
         }
         int vehicle = clientVehicles.iterator().next();
-        String type = entities.type(vehicle);
+        String type = clientType(entities, vehicle);
         if (type == null || !entities.unscaled(vehicle)) {
             return null; // its seats where its type puts them: within the reach around its position
         }

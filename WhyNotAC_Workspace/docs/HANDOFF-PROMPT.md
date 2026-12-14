@@ -127,6 +127,11 @@ ilerletmek. Her adımı doğrula, commit'le, push'la, CI'ın yeşil kaldığın�
   gerekçe SOUNDNESS §movement). Dürüst kayıtta %95,3 → %98,45, hileli kayıtta %82,6 → %90,4, ci-397905e +9 tik;
   UNEXPLAINED aynı (0 / 30). Tek yeni kanıt: 12-10 yerel E2E kaydında (`mayfly` verilmeden bir dakika önce alınmış)
   sondanın yürümeden W basması: gerçek ihlal; canlı E2E'de sonda uçabildiği için yaya modeli iddia etmez.
+  Ardından tekneden iniş: sunucu inişle birlikte tekneyi de kaldırdığında (`SetPassengers[]` + teleport +
+  `RemoveEntities`, istemcinin son sürüş tikinin ortasında gelir) koltuk hareketi aracın tipini sunucu sırasındaki
+  görünümden okuyup bulamıyordu; artık istemcinin o tikte tutabileceği durumlardan okur (`clientType`: araç bulunan
+  her durum aynı tipte olmalı; bulunmayan durum istemcinin henüz işlemediği kaldırmadan sonradır). Boat-mount
+  14128 → 14210, tam parkur 20174 → 20216; UNEXPLAINED ve kanıtlar aynı.
 - **Dağıtım:** derlenmiş eklenti depoda `dist/WhyNotAC.jar`; her kod değişikliğinde yeniden derle
   (`./gradlew :whynotac-paper:jar`), kopyala, commit'le ve sahibe gönder.
 
