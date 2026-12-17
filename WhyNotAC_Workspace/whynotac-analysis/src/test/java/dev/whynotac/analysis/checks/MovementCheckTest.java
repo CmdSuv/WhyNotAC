@@ -4667,6 +4667,16 @@ class MovementCheckTest {
      */
     @Test
     void aDismountBesideTheBoatItLeavesReanchorsAtOnce() throws Exception {
+        dismountBesideTheBoat(false);
+    }
+
+    /** The server's sync of the boat reaches the client while its player still controls it: taken for the base only. */
+    @Test
+    void aDismountRightAfterASyncOfTheBoatReanchorsAtOnce() throws Exception {
+        dismountBesideTheBoat(true);
+    }
+
+    private void dismountBesideTheBoat(boolean syncFirst) throws Exception {
         ticks(5, NONE, 30.0F);
         boatOnGround(6.5, 6.5);
         mount(6.5, 6.5);
@@ -4677,6 +4687,9 @@ class MovementCheckTest {
         Vec3d sent = left != null ? left.target() : new Vec3d(boat.x(), boat.y(), boat.z());
         double x = sent.x() - 0.4;
         double z = sent.z() + 1.0; // its box within the boat's push
+        if (syncFirst) {
+            out(new ClientboundPacket.EntityPositionSync(BOAT, sent.add(new Vec3d(0.0, 0.0, 0.05)), Vec3d.ZERO, 30.0F, 0.0F, true));
+        }
         out(new ClientboundPacket.SetPassengers(BOAT, new int[] {}));
         int id = ++teleportId;
         out(new ClientboundPacket.PlayerPosition(id, new Vec3d(x, 64.0, z), Vec3d.ZERO, 0.0F, 0.0F, Set.of(RelativeFlag.Y_ROT, RelativeFlag.X_ROT,

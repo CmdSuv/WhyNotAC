@@ -359,6 +359,23 @@ class ClientPushersTest {
         entities.forEachPossibleState(id, st -> gone[0] |= !st.present());
         return gone[0];
     }
+    /**
+     * The client takes no sync for a boat its player controls (handleEntityPositionSync sets the codec's base only:
+     * isLocalInstanceAuthoritative), so one that reaches it before the release leaves the boat where the player sent it.
+     */
+    @Test
+    void aSyncWhileThePlayerControlsTheBoatDoesNotMoveIt() {
+        mountBoat();
+        controlledTick(2.2, 64.0, 0.5);
+        controlledTick(2.0, 64.0, 0.5);
+        out(new ClientboundPacket.EntityPositionSync(5, new Vec3d(2.0, 64.0, 0.6), Vec3d.ZERO, 0.0F, 0.0F, true));
+        out(new ClientboundPacket.SetPassengers(5, new int[0]));
+        sync();
+        tick();
+        assertEquals(List.of(new ClientEntities.Solid(5, new Vec3d(2.0, 64.0, 0.5), new EntitySizes.Box(2.0 - 0.6875, 64.0, 0.5 - 0.6875,
+                2.0 + 0.6875, 64.5625, 0.5 + 0.6875))), solids());
+    }
+
     @Test
     void aBoatTheServerMayHaveMovedBeforeTheReleaseIsNotWhereThePlayerSentIt() {
         out(add(5, "minecraft:oak_boat", 3.5, 64.0, 0.5));

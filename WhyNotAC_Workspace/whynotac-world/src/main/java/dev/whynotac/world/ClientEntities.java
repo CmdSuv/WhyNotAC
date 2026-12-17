@@ -1388,8 +1388,13 @@ public final class ClientEntities {
     // --- one candidate: ops -----------------------------------------------------------------------------------
 
     private void apply(Op op, State s, List<State> out) {
-        if (s.selfControls && (op instanceof Op.Move || op instanceof Op.Sync || op instanceof Op.Teleport || op instanceof Op.Vehicle)) {
-            s.controlledFrom = ticksEnded; // it may have moved since the last tick's MoveVehicle (one the client did not control takes them)
+        if (s.selfControls && (op instanceof Op.Teleport || op instanceof Op.Vehicle
+                || (op instanceof Op.Move || op instanceof Op.Sync) && (s.type == null || !ClientMotion.interpolatesOnly(s.type)))) {
+            // it may have moved since the last tick's MoveVehicle (one the client did not control takes them). A boat's
+            // first passenger controls it (AbstractBoat.getControllingPassenger), so while that is the client's own player
+            // handleMoveEntity and handleEntityPositionSync only set its position codec's base (isLocalInstanceAuthoritative,
+            // 1.21.11 client bytecode); handleTeleportEntity moves it all the same
+            s.controlledFrom = ticksEnded;
         }
         switch (op) {
             case Op.Add add -> {

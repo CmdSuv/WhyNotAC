@@ -153,6 +153,13 @@ ilerletmek. Her adımı doğrula, commit'le, push'la, CI'ın yeşil kaldığın�
   (`ClientEntities.tickedAfterSelf`, `pushers` ile aynı kural; başlangıç yarıçapı `rStart` sıfır olmalı). Sıra
   bilinmiyorsa (respawn öncesinden kalan tekne) eskisi gibi bilinmez. realclient-local 14146 → 14205; diğer kayıtlar,
   UNEXPLAINED ve kanıtlar aynı.
+  Ardından inişle aynı pencerede gelen tekne senkronu: model, sürülen teknedeki her `MoveEntity`/`EntityPositionSync`'i
+  "araç kontrol edilirken taşınmış olabilir" sayıp bırakılan tekneyi son `MoveVehicle` konumuna koymuyordu. 1.21.11
+  istemci bayt kodu: ikisi de `isLocalInstanceAuthoritative()` doğruyken yalnızca konum kodlayıcının tabanını ayarlayıp
+  döner (tekne için: ilk yolcu yerel oyuncu, `AbstractBoat.getControllingPassenger`, `Player.isLocalClientAuthoritative`
+  = `isLocalPlayer`); `handleTeleportEntity` ise taşır. Artık tekne/salda yalnızca Teleport ve Vehicle sıfırlar
+  (atlar/domuz eskisi gibi: denetim eyere/havuçlu çubuğa bağlı). realclient-local 14205 → 14226; diğerleri, UNEXPLAINED
+  ve kanıtlar aynı.
 - **Dağıtım:** derlenmiş eklenti depoda `dist/WhyNotAC.jar`; her kod değişikliğinde yeniden derle
   (`./gradlew :whynotac-paper:jar`), kopyala, commit'le ve sahibe gönder.
 
