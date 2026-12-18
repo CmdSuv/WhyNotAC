@@ -257,6 +257,13 @@ reach 5.5
 python3 -I "$HERE/reach.py" "$DISPLAY_NUM" key 1; sleep 0.6
 reach 7.22
 reach 7.15
+# Allowed repetition: the attack button held on an entity with the sword (selected above) for three seconds, its
+# cooldown running, then let go: a second invulnerable husk (x 28.5, z 10.5, away from the staged one), the player 1.7
+# from its box and facing it at eye level. Whatever the client sends for the held button, no check may open a case.
+echo "summon minecraft:husk 28.5 -60 10.5 {NoAI:1b,PersistenceRequired:1b,Invulnerable:1b,Silent:1b,Tags:[\"wnk\"]}" > "$FIFO"
+sleep 1
+echo "tp $NAME 26.5 -60 10.5 -90 0" > "$FIFO"; sleep 1.5
+run_course Button1/3.0 -/0.8; sleep 0.5
 # The movement course: each leg places the player (yaw, pitch 0) and presses keys; every tick is compared with the
 # physics engine afterwards (MovementTruth). Step-ups (slab, block, slab on block) and a drop; walking, sprinting and
 # sliding on ice; soul sand; a wall approached at an angle; sneaking to a platform's edge, then releasing shift there and
