@@ -34,6 +34,7 @@ yürüyüş, kazma, saldırı, kalkan, envanter, süzülme ve roket, tekne ve di
 | Uç gecikme profili (`> 600 ms` RTT, `extreme-650ms` + `tc netem`) | `client-clock`, `tick-framing`, `blink-burst`, `ping-spoof`, hareket replikası | Faz 26'da `tools/realclient/latency.py` içine `--profile extreme-650ms` (`325 ms ± 125 ms` tek yön -> `650–900 ms` RTT) ve `--print-tc-netem` çekirdek şekillendirme yardımcısı eklendi; `honest-lag-burst-with-pings` ve `BenchmarkRunner` 52-senaryo kapısında doğrulandı | 0 vaka (`0 FP`); `BlinkBurstCheck` tekil gecikme sıçramalarını bastırır ve yalnızca tekrarlayan saldırgan yığınları işaretler |
 | Düz çizgi GodBridge, zincirli WindCharge zıplaması, PvP biftek yeme, bağlantılı çit/merdiven koyma | `scaffold-pattern` v2, `velocity-response` v5, `use-item-state` v4, `reach-distribution`, `aim-pattern` v3, `ClientWorld` | Faz 20–26 birim, NMS diferansiyel (2.210 durum) ve 52-senaryo `BenchmarkRunner` doğrulamaları | 0 vaka (`0 FP`), 2.210/2.210 bit-tam blok yerleştirme eşleşmesi |
 | Saldırı tuşunu bir varlığa basılı tutmak (kılıç, 3 s; ikinci, hasar almaz, yapay zekâsız husk, kutusuna 1,7 blok) | `attack-reach`, `attack-aim`, `action-grammar`, tıklama örüntüsü, `movement` | CI'da her koşu (2026-12-18, `6cb969f`) | Client tuş basılı kaldığı sürece tek bir saldırı (`InteractEntity ATTACK`) ve tek el sallama gönderdi (bekleme süresi dolunca yinelemedi); hiç vaka açılmadı |
+| Fare tekerleğiyle hotbar'ı hızlı kaydırmak (kalkan kaldırılmış, yürürken; 0,6 s'de bir art arda 4 çentik, 3 s ileri, 3 s geri; seçim kılıç, boş yuvalar ve çubuk üzerinden geçer) | `packet-bounds` (`duplicate-hotbar-slot`), `action-grammar`, `use-item-state`, `movement` | CI'da her koşu (2026-12-18, `d3131ff`) | Her 4 çentik tek karede işlendi; client tik başına en fazla bir `SetCarriedItem` ile yalnızca sonuçtaki yuvayı gönderdi: 4, 8, 3, 7, 2, sonra 7, 3, 8, 4, 0 (ardışık iki aynı yuva yok). Seçim değişirken kalkan kullanımı sürdü, yalnızca tuş bırakılınca bitti (`RELEASE_USE_ITEM`). Aşamanın 141 tikinin hepsi açıklandı; bütün kontroller 0 kanıt |
 
 ## Sınanmayanlar
 
@@ -41,7 +42,8 @@ Bunlar henüz gerçek client'la sınanmadı:
 
 - Çok yüksek kare hızı ve dikey eşitleme: tik başına birçok kare, dönüşler kareler arasında birikir (mevcut Xvfb yazılım çizimi `LIBGL_ALWAYS_SOFTWARE=1` ile ~9 kare/s hızında kaldığı için donanım GPU yüksek-FPS sınaması henüz yapılmadı).
 - Fare: ham girdi (`rawMouseInput`, vanilla'da açık; Xvfb altında gerçekten kullanılıp kullanılmadığı doğrulanmadı) ve
-  ayrık kaydırma. Uç duyarlılıklar ve ters Y ekseni sınandı (yukarıda).
+  kesirli kaydırma (dokunmatik yüzey; `discreteMouseScroll`, `mouseWheelSensitivity`): X11'de tekerlek çentiği GLFW'ye
+  tam ±1 gelir, bu yüzden yalnızca çentikli tekerlek sınandı (yukarıda). Uç duyarlılıklar ve ters Y ekseni sınandı.
 - Erişilebilirlik: anlatıcı (bu ortamda ses yok).
 - Farklı işletim sistemleri ve işlemciler: `Math.cos` farkı modellendi (görev #66), ama Windows ve macOS client'ları
   gerçekte koşturulmadı.
