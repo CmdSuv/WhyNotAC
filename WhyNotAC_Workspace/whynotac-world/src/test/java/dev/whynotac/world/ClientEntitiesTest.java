@@ -441,7 +441,27 @@ class ClientEntitiesTest {
     }
 
     @Test
-    void mergedCandidatesStayBoundedWhileTheEntityKeepsMoving() {
+    void candidatesPastFourThatTheClientCannotTellApartButByPlaceFoldIntoOneWithARadius() {
+        out(add(5, "minecraft:zombie", 0.5, 64.0, 0.5));
+        sync();
+        double x = 0.5;
+        for (int i = 0; i < 3; i++) { // three moves, each of which the client may have handled before its tick or after it
+            out(move(5, x, x + 0.25));
+            x = PositionCodec.decode(PositionCodec.encode(x) + PositionCodec.delta(x, x + 0.25));
+            int unanswered = ping();
+            tick();
+            ack(unanswered);
+        }
+        out(move(5, x, x + 0.25));
+        sync();
+        tick();
+        List<ClientEntities.PossibleState> states = states(5);
+        assertTrue(states.size() <= ClientEntities.EXACT_CANDIDATES, String.valueOf(states));
+        assertTrue(states.stream().anyMatch(s -> s.positionRadius() > 0.0), "folded: " + states);
+    }
+
+    @Test
+    void candidatesStayBoundedWhileTheEntityKeepsMoving() {
         out(add(5, "minecraft:zombie", 0.5, 64.0, 0.5));
         sync();
         int before = ping();
@@ -458,8 +478,10 @@ class ClientEntitiesTest {
             tick();
         }
         List<ClientEntities.PossibleState> states = states(5);
-        assertEquals(1, states.size());
-        assertTrue(states.getFirst().positionRadius() < 1e-3, "the difference shrinks by a third each tick: " + states.getFirst().positionRadius());
+        assertEquals(2, states.size(), "at two places, each known exactly: " + states);
+        assertEquals(0.0, states.get(0).positionRadius());
+        assertEquals(0.0, states.get(1).positionRadius());
+        assertTrue(Math.abs(states.get(0).x() - states.get(1).x()) < 1e-3, "the difference shrinks by a third each tick: " + states);
     }
 
     @Test

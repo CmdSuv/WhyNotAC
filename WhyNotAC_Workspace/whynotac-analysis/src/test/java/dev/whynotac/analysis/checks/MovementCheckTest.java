@@ -12,6 +12,7 @@ import dev.whynotac.analysis.evidence.EvidenceSink;
 import dev.whynotac.analysis.movement.EngineTags;
 import dev.whynotac.analysis.movement.MovementTracker;
 import dev.whynotac.math.vanilla.PlatformCos;
+import dev.whynotac.math.vanilla.PositionCodec;
 import dev.whynotac.math.vanilla.VanillaMath;
 import dev.whynotac.math.vector.Vec3d;
 import dev.whynotac.physics.Boat;
@@ -3897,6 +3898,79 @@ class MovementCheckTest {
         walkAround();
         assertEquals(List.of(), evidence);
         assertEquals(0, count(MovementTracker.Outcome.UNEXPLAINED) + count(MovementTracker.Outcome.NO_CLAIM), String.valueOf(ticks));
+    }
+
+    /**
+     * A villager's move the client may have handled before its tick or only after it: in one it steps toward the player
+     * and pushes it, in the other it stays apart. The client handled it before; each push it may have taken is followed.
+     */
+    private void aVillagerMovesIntoThePlayerByAMoveNotYetAnswered() throws Exception {
+        ticks(5, NONE, 30.0F);
+        villager(100, 1.2, 64.0, 0.5); // its box from 0.9: apart from the player's (to 0.8)
+        ticks(2, NONE, 30.0F);
+        double target = PositionCodec.decode(PositionCodec.encode(1.2) + PositionCodec.delta(1.2, 0.7));
+        out(new ClientboundPacket.MoveEntity(100, (short) PositionCodec.delta(1.2, 0.7), (short) 0, (short) 0, (byte) 0, (byte) 0, true, true, false));
+        int unanswered = ping();
+        double x = 1.2;
+        for (int steps = 3; steps >= 1; steps--) {
+            x = VanillaMath.lerp(1.0 / steps, x, target); // its InterpolationHandler, in its tick after the player's
+            villagers.set(0, new double[] {x, 64.0, 0.5});
+            ticks(1, NONE, 30.0F);
+            if (steps == 3) {
+                acknowledge(unanswered);
+            }
+        }
+        ticks(10, NONE, 30.0F);
+    }
+
+    @Test
+    void aPushFromAMoveTheClientMayNotHaveHandledYetIsFollowedEitherWay() throws Exception {
+        int from = ticks.size();
+        aVillagerMovesIntoThePlayerByAMoveNotYetAnswered();
+        assertTrue(player.x() + 0.3 < 0.7 - 0.3 + 0.05, "pushed away: " + player);
+        assertEquals(List.of(), evidence);
+        assertTrue(ticks.subList(from, ticks.size()).stream().allMatch(t -> t.outcome() == MovementTracker.Outcome.EXPLAINED),
+                String.valueOf(ticks.subList(from, ticks.size())));
+    }
+
+    @Test
+    void aVillagerWalkingIntoThePlayerAfterAMoveNotYetAnsweredIsFollowedExactly() throws Exception {
+        ticks(5, NONE, 30.0F);
+        villager(100, 1.6, 64.0, 0.5);
+        ticks(2, NONE, 30.0F);
+        int from = ticks.size();
+        double x = 1.6;
+        double codec = 1.6;
+        for (int i = 0; i < 10; i++) {
+            // a step toward the player in each tick; the client may have handled the first before its tick or after it,
+            // and then lags a step behind, closer each tick and never at the same place
+            double next = PositionCodec.decode(PositionCodec.encode(codec) + PositionCodec.delta(codec, codec - 0.12));
+            out(new ClientboundPacket.MoveEntity(100, (short) PositionCodec.delta(codec, codec - 0.12), (short) 0, (short) 0, (byte) 0, (byte) 0,
+                    true, true, false));
+            codec = next;
+            int answered = ping();
+            if (i > 0) {
+                acknowledge(answered);
+            }
+            x = VanillaMath.lerp(1.0 / 3.0, x, codec);
+            villagers.set(0, new double[] {x, 64.0, 0.5});
+            ticks(1, NONE, 30.0F);
+            if (i == 0) {
+                acknowledge(answered);
+            }
+        }
+        assertTrue(player.x() < 0.45, "pushed away: " + player);
+        assertEquals(List.of(), evidence);
+        assertTrue(ticks.subList(from, ticks.size()).stream().allMatch(t -> t.outcome() == MovementTracker.Outcome.EXPLAINED),
+                String.valueOf(ticks.subList(from, ticks.size())));
+    }
+
+    @Test
+    void standingAgainstAPushFromAMoveTheClientMayNotHaveHandledYetIsAFinding() throws Exception {
+        ignorePushes = true; // the client drops the villager's pushes
+        aVillagerMovesIntoThePlayerByAMoveNotYetAnswered();
+        assertTrue(!evidence.isEmpty(), String.valueOf(ticks));
+        assertEquals(MovementCheck.ID, evidence.get(0).check());
     }
 
     @Test

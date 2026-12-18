@@ -190,6 +190,17 @@ ilerletmek. Her adımı doğrula, commit'le, push'la, CI'ın yeşil kaldığın�
   bloğunun durumu bilinmiyorsa her olası durum aynı konumu vermeli (duvar/çit kapısı ayrımı). Işınlanmanın ilk tiki eski
   desteği okur (sürtünme ve hız çarpanı taşta ve void air'de aynı). realclient-local 14290 → 14304, ci-397905e
   14194 → 14218, boat-mount 14273 → 14281; diğerleri, UNEXPLAINED ve tüm kontrollerin kanıtları aynı.
+  Ardından yanındaki oyuncu: çok oyunculu kayıtta (b) başka oyuncu bizimkine değecek kadar yakınken (~0,6 blok)
+  takip 170 tik düşüyordu. İki neden: (1) istemcinin bir `MoveEntity`'yi tikinden önce mi sonra mı işlediği bilinmeyince
+  doğan iki aday, hedefleri aynı olunca yarıçaplı tek adaya katlanıyordu; yarıçap oyuncu kutusuna değebildiği an
+  "konumu kesin bilinmiyor" ile kayıp. Artık aynı yerdeki adaylar her zaman, ayrı yerdekiler yalnızca
+  `ClientEntities.EXACT_CANDIDATES = 4`'ü aşınca yarıçapla katlanır; altında her aday bit bit kesin kalır.
+  (2) Kesin adaylardan biri oyuncuya değip diğeri değmeyince ("farklı iter") yine kayıp. Artık
+  `ClientEntities.pusherAlternatives` her olası itme kümesini verir (varlık başına adaylarının farklı etkileri, varlıklar
+  arası her bileşim, en fazla `MAX_PUSH_ALTERNATIVES = 4`), `MovementTracker.pushed` her biri için hipotez dallandırır
+  (her dal istemcinin yapabileceği bir durum: üst küme, doğruluk bozulmaz). Hiç itmeyen dal bir tik için itmeyi yok
+  sayan hileyi açıklayabilir; sonraki tikte iki aday da iterse yakalanır (test). b 10763 → 10933 (%100), a 9951 →
+  10424 (30 UNEXPLAINED aynı tikler), diğer kayıtlar ve tüm kontrollerin kanıtları aynı; süre ~%7 arttı.
 - **Dağıtım:** derlenmiş eklenti depoda `dist/WhyNotAC.jar`; her kod değişikliğinde yeniden derle
   (`./gradlew :whynotac-paper:jar`), kopyala, commit'le ve sahibe gönder.
 

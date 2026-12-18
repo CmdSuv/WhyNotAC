@@ -1611,7 +1611,9 @@ public final class MovementTracker {
      * player in the client's tick ({@code beforeSelf}: the states are where the packets before the tick left the player)
      * or after it (where the player's own tick left it). Teams and the player decide whether a push lands
      * ({@code EntitySelector.pushableBy}: alive, not a spectator, not on a climbable block); the pushes of several
-     * entities add up in their tick order, which is not followed: every order is a state.
+     * entities add up in their tick order, which is not followed: every order is a state. Where an entity may have met
+     * the player or not, or met it from one place or another (a move the client may have handled before its tick or
+     * after it: {@link ClientEntities#pusherAlternatives}), each way is a state.
      */
     private List<Hypothesis> pushed(List<Hypothesis> states, boolean beforeSelf, View view) throws Lose {
         List<Hypothesis> out = new ArrayList<>(states.size());
@@ -1623,37 +1625,39 @@ public final class MovementTracker {
                 continue;
             }
             Box box = p.box();
-            List<ClientEntities.Pusher> pushers = view.entities.pushers(selfId, box.minX(), box.minY(), box.minZ(), box.maxX(), box.maxY(), box.maxZ(),
-                    beforeSelf, UNKNOWN_ENTITY_RADIUS);
-            if (pushers == null) {
+            List<List<ClientEntities.Pusher>> alternatives = view.entities.pusherAlternatives(selfId, box.minX(), box.minY(), box.minZ(),
+                    box.maxX(), box.maxY(), box.maxZ(), beforeSelf, UNKNOWN_ENTITY_RADIUS);
+            if (alternatives == null) {
                 throw new Lose("an entity that may push the player is near: " + view.entities.whyNotKnown());
             }
-            if (pushers.isEmpty() || !pushable(h, view)) {
+            if (alternatives.stream().allMatch(List::isEmpty) || !pushable(h, view)) {
                 addIfNew(out, boosted(h, beforeSelf, false, view));
                 continue;
             }
-            List<ClientEntities.Pusher> landing = new ArrayList<>(pushers.size());
-            for (ClientEntities.Pusher pusher : pushers) {
-                Boolean teams = teamsLetPush(pusher.scoreboardName());
-                if (teams == null) {
-                    throw new Lose("teams may keep an entity from pushing the player");
+            for (List<ClientEntities.Pusher> pushers : alternatives) {
+                List<ClientEntities.Pusher> landing = new ArrayList<>(pushers.size());
+                for (ClientEntities.Pusher pusher : pushers) {
+                    Boolean teams = teamsLetPush(pusher.scoreboardName());
+                    if (teams == null) {
+                        throw new Lose("teams may keep an entity from pushing the player");
+                    }
+                    if (teams) {
+                        landing.add(pusher);
+                    }
                 }
-                if (teams) {
-                    landing.add(pusher);
+                if (landing.size() > MAX_PUSHERS) {
+                    throw new Lose("more than " + MAX_PUSHERS + " entities push the player");
                 }
-            }
-            if (landing.size() > MAX_PUSHERS) {
-                throw new Lose("more than " + MAX_PUSHERS + " entities push the player");
-            }
-            for (List<ClientEntities.Pusher> order : orders(landing)) {
-                Vec3d d = p.deltaMovement();
-                for (ClientEntities.Pusher pusher : order) {
-                    d = pushedBy(d, p.x(), p.z(), pusher.x(), pusher.z());
+                for (List<ClientEntities.Pusher> order : orders(landing)) {
+                    Vec3d d = p.deltaMovement();
+                    for (ClientEntities.Pusher pusher : order) {
+                        d = pushedBy(d, p.x(), p.z(), pusher.x(), pusher.z());
+                    }
+                    addIfNew(out, boosted(h.withPlayer(withDelta(p, d)), beforeSelf, !landing.isEmpty(), view));
                 }
-                addIfNew(out, boosted(h.withPlayer(withDelta(p, d)), beforeSelf, !landing.isEmpty(), view));
-            }
-            if (!landing.isEmpty()) {
-                pushesFollowed++;
+                if (!landing.isEmpty()) {
+                    pushesFollowed++;
+                }
             }
         }
         return out;

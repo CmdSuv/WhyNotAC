@@ -41,8 +41,9 @@ import java.util.function.Consumer;
  * {@code LivingEntity.aiStep} and its head rotation, chunk-ticking ({@code TransientEntitySectionManager}),
  * the frozen tick rate, passengers, the player list. Where the client's choice depends on something this
  * replica does not model (a collision test inside interpolation), both outcomes are kept. Candidates that
- * reach the same targets are merged into one with a radius that bounds every member: with radius 0 a
- * candidate is bit-exact. Past {@link #MAX_CANDIDATES} the entity is lost until the server adds it again.
+ * reach the same targets stay apart, each exact, up to {@link #EXACT_CANDIDATES}; past that they are merged
+ * into one with a radius that bounds every member: with radius 0 a candidate is bit-exact. Past
+ * {@link #MAX_CANDIDATES} the entity is lost until the server adds it again.
  *
  * <h2>What is not known</h2>
  * Positions of passengers (placed by their vehicle), of a vehicle this player may control, and of types
@@ -56,6 +57,11 @@ public final class ClientEntities {
 
     /** Candidate states one entity may have before it is given up as lost. */
     public static final int MAX_CANDIDATES = 16;
+    /**
+     * Candidates the client cannot tell apart but by where they are, kept apart and exact up to this many: a push
+     * ({@link #pusherAlternatives}) is known from each, and from none merged with a radius where it may meet the player.
+     */
+    static final int EXACT_CANDIDATES = 4;
     /** {@code distanceToSqr > 4096}: the client snaps instead of interpolating. */
     private static final double SNAP_DISTANCE_SQR = 4096.0;
     /** The radius of {@link #SNAP_DISTANCE_SQR}: on each axis, the box that holds every start the client interpolates from. */
@@ -2262,17 +2268,27 @@ public final class ClientEntities {
 
     /**
      * Folds candidates the client cannot tell apart from now on into one: equal in everything discrete and
-     * in their targets, apart in position and rotation by at most the radius kept.
+     * in their targets, apart in position and rotation by at most the radius kept. Those at the very same place fold
+     * always (widening nothing); the rest only past {@link #EXACT_CANDIDATES}.
      */
     private List<State> merge(List<State> states) {
         if (states.size() == 1) {
             return states;
         }
+        List<State> result = fold(states, true);
+        if (result.size() > EXACT_CANDIDATES) {
+            result = fold(result, false);
+        }
+        return coarse(result);
+    }
+
+    /** Folds the candidates {@link State#mergeable} into one another: only those at the very same place when {@code samePlace}. */
+    private List<State> fold(List<State> states, boolean samePlace) {
         List<State> result = new ArrayList<>(Math.min(states.size(), 4));
         outer:
         for (State s : states) {
             for (State r : result) {
-                if (r.mergeable(s)) {
+                if (r.mergeable(s) && (!samePlace || r.samePlace(s))) {
                     r.absorb(s);
                     merges++;
                     continue outer;
@@ -2280,6 +2296,10 @@ public final class ClientEntities {
             }
             result.add(s);
         }
+        return result;
+    }
+
+    private List<State> coarse(List<State> result) {
         if (result.size() > MAX_CANDIDATES) {
             List<State> coarse = new ArrayList<>(MAX_CANDIDATES);
             coarseOuter:
@@ -2913,23 +2933,44 @@ public final class ClientEntities {
      * creation ({@code Login}, {@code Respawn}); players are always ticking and join when added; any other entity joins
      * when added in a ticking chunk or later, so every entity added after the player ticks after it. Null when not known:
      * an entity of a pushing type that may meet the box with its position, size, tick or order not known exactly, one
-     * WhyNotAC lost, a collider ({@link #collidesOrPushesItself}) that may meet it, or the player's own creation not
-     * certainly processed. Read right after the tick (the candidates as the tick left them).
+     * WhyNotAC lost, a collider ({@link #collidesOrPushesItself}) that may meet it, the player's own creation not
+     * certainly processed, or an entity whose candidates push differently ({@link #pusherAlternatives} gives each way).
+     * Read right after the tick (the candidates as the tick left them).
      */
     public List<Pusher> pushers(int self, double minX, double minY, double minZ, double maxX, double maxY, double maxZ, boolean beforeSelf,
             double unknownRadius) {
+        List<List<Pusher>> alternatives = pusherAlternatives(self, minX, minY, minZ, maxX, maxY, maxZ, beforeSelf, unknownRadius);
+        if (alternatives != null && alternatives.size() > 1) {
+            whyNotKnown = "an entity whose possible states push differently";
+            return null;
+        }
+        return alternatives == null ? null : alternatives.getFirst();
+    }
+
+    /** More ways the living entities may have pushed the player than this make {@link #pusherAlternatives} not known. */
+    public static final int MAX_PUSH_ALTERNATIVES = 4;
+
+    /**
+     * {@link #pushers}, each set of pushers the client may have met: an entity whose candidates push differently (one
+     * meets the box and another does not, or they meet it from different places) gives one alternative per push it may
+     * make, and those of several such entities are taken in every combination. Null when not known (see
+     * {@link #pushers}), or past {@link #MAX_PUSH_ALTERNATIVES}.
+     */
+    public List<List<Pusher>> pusherAlternatives(int self, double minX, double minY, double minZ, double maxX, double maxY, double maxZ,
+            boolean beforeSelf, double unknownRadius) {
         if (!complete) {
             whyNotKnown = "entities WhyNotAC lost track of";
             return null;
         }
-        List<Pusher> out = new ArrayList<>(0);
+        List<List<Pusher>> alternatives = new ArrayList<>(1);
+        alternatives.add(new ArrayList<>(0));
+        boolean any = false;
         for (Track track : tracks.values()) {
             if (track.id == self) {
                 continue;
             }
             Head head = heads.get(track.id);
-            Pusher effect = null;
-            boolean first = true;
+            List<Pusher> effects = new ArrayList<>(1); // each distinct one, null for none
             materialize(track);
             for (State st : track.candidates) {
                 Pusher e;
@@ -2939,22 +2980,35 @@ public final class ClientEntities {
                     whyNotKnown = unknown.getMessage();
                     return null;
                 }
-                if (!first && !java.util.Objects.equals(effect, e)) {
-                    whyNotKnown = "an entity whose possible states push differently";
-                    return null;
+                if (!effects.contains(e)) {
+                    effects.add(e);
                 }
-                first = false;
-                effect = e;
             }
-            if (effect != null) {
-                out.add(effect);
+            if (effects.isEmpty() || effects.size() == 1 && effects.getFirst() == null) {
+                continue;
             }
+            any = true;
+            if (alternatives.size() * effects.size() > MAX_PUSH_ALTERNATIVES) {
+                whyNotKnown = "an entity whose possible states push differently";
+                return null;
+            }
+            List<List<Pusher>> next = new ArrayList<>(alternatives.size() * effects.size());
+            for (List<Pusher> alternative : alternatives) {
+                for (Pusher e : effects) {
+                    List<Pusher> with = new ArrayList<>(alternative);
+                    if (e != null) {
+                        with.add(e);
+                    }
+                    next.add(with);
+                }
+            }
+            alternatives = next;
         }
-        if (!out.isEmpty() && !self().passengers.isEmpty()) {
+        if (any && !self().passengers.isEmpty()) {
             whyNotKnown = "the player carries passengers"; // Entity.push: not while it does
             return null;
         }
-        return out;
+        return alternatives;
     }
 
     /** Why the last {@link #pushers} that returned null did. */
@@ -3826,6 +3880,13 @@ public final class ClientEntities {
                     && Double.compare(tx, o.tx) == 0 && Double.compare(ty, o.ty) == 0 && Double.compare(tz, o.tz) == 0
                     && Float.compare(tyRot, o.tyRot) == 0 && Float.compare(txRot, o.txRot) == 0 && rTarget == o.rTarget && rTargetRot == o.rTargetRot
                     && Double.compare(headTarget, o.headTarget) == 0;
+        }
+
+        /** At the very same place, with the same radii: folding it in widens nothing. */
+        boolean samePlace(State o) {
+            return Double.compare(x, o.x) == 0 && Double.compare(y, o.y) == 0 && Double.compare(z, o.z) == 0 && rPos == o.rPos
+                    && Float.compare(yRot, o.yRot) == 0 && Float.compare(xRot, o.xRot) == 0 && rRot == o.rRot
+                    && Float.compare(yHeadRot, o.yHeadRot) == 0 && rHead == o.rHead;
         }
 
         /**

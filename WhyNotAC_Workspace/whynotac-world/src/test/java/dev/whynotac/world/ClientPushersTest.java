@@ -6,6 +6,7 @@ import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import dev.whynotac.math.vanilla.PositionCodec;
+import dev.whynotac.math.vanilla.VanillaMath;
 import dev.whynotac.math.vector.Vec3d;
 import dev.whynotac.protocol.packet.ClientboundPacket;
 import dev.whynotac.protocol.packet.ServerboundPacket;
@@ -144,6 +145,69 @@ class ClientPushersTest {
         out(new ClientboundPacket.MoveEntity(5, (short) PositionCodec.delta(1.2, 0.7), (short) 0, (short) 0, (byte) 0, (byte) 0, true, true, false));
         ping(); // not answered: the client may have moved it before the tick (a third of the way: its box from 0.73) or not
         tick();
+        assertNull(pushers(false));
+        // each way it may have gone: not moved, apart; moved, against the player
+        double moved = VanillaMath.lerp(1.0 / 3.0, 1.2, PositionCodec.decode(PositionCodec.encode(1.2) + PositionCodec.delta(1.2, 0.7)));
+        List<List<ClientEntities.Pusher>> alternatives = alternatives(false);
+        assertEquals(Set.of(List.of(), List.of(new ClientEntities.Pusher(5, moved, 0.5, new UUID(0, 5).toString()))), Set.copyOf(alternatives));
+        assertEquals(2, alternatives.size());
+        assertEquals(List.of(List.of()), alternatives(true), "it ticks after the player");
+    }
+
+    private List<List<ClientEntities.Pusher>> alternatives(boolean beforeSelf) {
+        return entities.pusherAlternatives(SELF, BOX[0], BOX[1], BOX[2], BOX[3], BOX[4], BOX[5], beforeSelf, 64.0);
+    }
+
+    @Test
+    void aPlayerCarryingAPassengerIsNotKnownToBePushedOnlyWhereSomethingMeetsIt() {
+        out(add(5, "minecraft:zombie", 0.9, 64.0, 0.6));
+        out(add(8, "minecraft:armor_stand", 3.5, 64.0, 3.5));
+        sync();
+        tick();
+        assertEquals(1, pushers(false).size());
+        out(new ClientboundPacket.SetPassengers(SELF, new int[] {8}));
+        sync();
+        tick();
+        assertNull(pushers(false), "Entity.push: not while it carries one");
+        assertNull(alternatives(false));
+        assertEquals("the player carries passengers", entities.whyNotKnown());
+        out(new ClientboundPacket.RemoveEntities(new int[] {5}));
+        sync();
+        tick();
+        assertEquals(List.of(), pushers(false), "nothing meets it");
+        assertEquals(List.of(List.of()), alternatives(false));
+    }
+
+    @Test
+    void entitiesThatEachMayPushOrNotAreTakenInEveryCombinationUpToAFew() {
+        out(add(5, "minecraft:zombie", 1.2, 64.0, 0.5)); // east of the player, apart
+        out(add(6, "minecraft:zombie", -0.2, 64.0, 0.5)); // west, apart
+        out(add(7, "minecraft:zombie", 0.5, 64.0, 1.2)); // south, apart
+        sync();
+        tick();
+        assertEquals(List.of(List.of()), alternatives(false));
+        out(new ClientboundPacket.MoveEntity(5, (short) PositionCodec.delta(1.2, 0.7), (short) 0, (short) 0, (byte) 0, (byte) 0, true, true, false));
+        out(new ClientboundPacket.MoveEntity(6, (short) PositionCodec.delta(-0.2, 0.3), (short) 0, (short) 0, (byte) 0, (byte) 0, true, true, false));
+        int unanswered = ping();
+        tick();
+        List<List<ClientEntities.Pusher>> two = alternatives(false);
+        assertEquals(4, two.size(), "each of the two pushes or not: " + two);
+        assertEquals(4, Set.copyOf(two).size());
+        assertTrue(two.contains(List.of()));
+        assertTrue(two.stream().anyMatch(a -> a.size() == 2));
+        entities.onEvent(new TimelineEvent.Acknowledged(sequence++, sequence, unanswered, 0, 0));
+        tick(); // both against the player now, one tick ahead or not
+        assertEquals(4, alternatives(false).size(), String.valueOf(alternatives(false)));
+        tick();
+        tick(); // at their targets in either way
+        assertEquals(1, alternatives(false).size(), String.valueOf(alternatives(false)));
+        assertEquals(2, alternatives(false).getFirst().size());
+        out(new ClientboundPacket.MoveEntity(7, (short) 0, (short) 0, (short) PositionCodec.delta(1.2, 0.7), (byte) 0, (byte) 0, true, true, false));
+        out(new ClientboundPacket.MoveEntity(5, (short) PositionCodec.delta(0.7, 1.2), (short) 0, (short) 0, (byte) 0, (byte) 0, true, true, false));
+        out(new ClientboundPacket.MoveEntity(6, (short) PositionCodec.delta(0.3, -0.2), (short) 0, (short) 0, (byte) 0, (byte) 0, true, true, false));
+        ping();
+        tick();
+        assertNull(alternatives(false), "eight ways: more than " + ClientEntities.MAX_PUSH_ALTERNATIVES);
         assertNull(pushers(false));
     }
 
