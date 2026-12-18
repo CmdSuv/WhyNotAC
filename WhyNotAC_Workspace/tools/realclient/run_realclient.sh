@@ -264,6 +264,11 @@ echo "summon minecraft:husk 28.5 -60 10.5 {NoAI:1b,PersistenceRequired:1b,Invuln
 sleep 1
 echo "tp $NAME 26.5 -60 10.5 -90 0" > "$FIFO"; sleep 1.5
 run_course Button1/3.0 -/0.8; sleep 0.5
+# Allowed repetition: the mouse wheel turned fast, walking west with the shield raised (off hand), the hotbar passing
+# the sword, empty slots and the stick: four notches back to back every 0.6 s (a frame takes them together, the client
+# sends one SetCarriedItem a tick at most) for 3 s, then as many back, so the sword (hotbar 0) is held again; 1 makes sure.
+echo "tp $NAME 26.5 -60 14.5 90 0" > "$FIFO"; sleep 1.5
+run_course w,Button3/3.0/wheel:4 -/0.5 w,Button3/3.0/wheel:-4 -/0.5 1/0.1 -/0.5; sleep 0.5
 # The movement course: each leg places the player (yaw, pitch 0) and presses keys; every tick is compared with the
 # physics engine afterwards (MovementTruth). Step-ups (slab, block, slab on block) and a drop; walking, sprinting and
 # sliding on ice; soul sand; a wall approached at an angle; sneaking to a platform's edge, then releasing shift there and

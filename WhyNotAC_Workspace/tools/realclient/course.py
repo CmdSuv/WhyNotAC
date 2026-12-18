@@ -6,7 +6,8 @@ course and places the player at the start of each leg (run_realclient.sh); this 
 Each step is KEYS/SECONDS: hold the comma-separated keys together for that long, then release them.
 KEYS "-" waits. KEYS/SECONDS/TAP also taps the key TAP every 0.6 s while holding, KEYS/SECONDS/TAP/DELAY the first
 time after DELAY seconds. A key "Button1".."Button3" is a mouse button (Button3: use); "move:DX:DY" moves the mouse by
-(DX, DY) window pixels when it is pressed (a screen's cursor, or a turn in play).
+(DX, DY) window pixels when it is pressed (a screen's cursor, or a turn in play); "wheel:N" turns the mouse wheel N
+notches when it is pressed, back to back (N > 0 down, X button 5: the hotbar selection moves right; N < 0 up, button 4).
 
 Phase 26 extensions (PH26-04):
   --toggle-sprint       Translates held Control_L into tap-on / tap-off for vanilla toggleSprint:true.
@@ -135,6 +136,12 @@ def press(i, key, down):
         if down:
             dx, dy = key[len("move:"):].split(":")
             i.move(int(dx), int(dy))
+    elif key.startswith("wheel:"):
+        if down:
+            notches = int(key[len("wheel:"):])
+            for _ in range(abs(notches)):  # X reports a notch as a press (and release) of button 4 or 5
+                i.button(5 if notches > 0 else 4, True)
+                i.button(5 if notches > 0 else 4, False)
     elif key.startswith("Button"):
         i.button(int(key[len("Button"):]), down)
     else:
@@ -164,6 +171,12 @@ def self_test():
     assert ctrl_downs == 2, f"Expected toggleSprint ON+OFF (2 taps), got {ctrl_downs}"
     assert shift_downs == 2, f"Expected toggleCrouch ON+OFF (2 taps), got {shift_downs}"
     assert any(t == "move" for t, _, _ in fake.events)
+    wheel = FakeInput()
+    run_steps(wheel, ["w/2.0/wheel:-3", "wheel:2/0.1"], sleep_fn=fake_sleep, clock_fn=lambda: clock[0])
+    ups = sum(1 for t, b, d in wheel.events if t == "button" and b == 4 and d)
+    downs = sum(1 for t, b, d in wheel.events if t == "button" and b == 5 and d)
+    assert (ups, downs) == (4 * 3, 2), f"Expected four taps of three notches up and two down, got {ups} up, {downs} down"
+    assert sum(1 for t, b, d in wheel.events if t == "button" and b in (4, 5) and not d) == ups + downs
     print("REALCLIENT_COURSE_SELF_TEST: OK")
 
 

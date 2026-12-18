@@ -255,7 +255,11 @@ def main():
           f"the client's actions all came before its tick's movement, each of its {attacks} attacks followed by the main hand's swing "
           f"and its main hand kept until the tick ended ({actions}): {broken}")
     slots = [p["slot"] for p in inbound if p["type"] == "SetCarriedItem"]
-    check(slots[-5:] == [1, 2, 0, 4, 0], f"hotbar keys 2, 3, 1, 5 (the drive) and 1 (the reach stage) selected slots 1, 2, 0, 4, 0: {slots}")
+    check(slots[:5] == [1, 2, 0, 4, 0], f"hotbar keys 2, 3, 1, 5 (the drive) and 1 (the reach stage) selected slots 1, 2, 0, 4, 0: {slots}")
+    wheel = slots[5:]
+    check(len(wheel) >= 8 and wheel[-1] == 0 and all(a != b for a, b in zip([0] + wheel, wheel)),
+          f"the mouse wheel turned four notches at a time moved the selection each time, the client sending a changed slot "
+          f"only, and as many notches back brought the sword (hotbar 0) back: {wheel}")
     clicks = [p for p in inbound if p["type"] == "ContainerClick"]
     check(len(clicks) == 5 and [c["slot"] for c in clicks[:2]] == [37, 40] and all(c["containerId"] == 0 for c in clicks)
           and clicks[0]["carried"].get("item") == "minecraft:stick" and clicks[0]["carried"].get("rangeHash") is not None,
