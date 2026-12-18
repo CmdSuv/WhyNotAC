@@ -295,6 +295,75 @@ class ClientWorldTest {
     }
 
     @Test
+    void aChunkForgottenBeforeTheClientProcessedItHoldsItOrTheEmptyChunkUntilAcknowledged() {
+        login(10, OVERWORLD);
+        loadStone(1, 0);
+        sync();
+        out(new ClientboundPacket.ForgetLevelChunk(1, 0));
+        assertEquals(ClientWorld.UNKNOWN, world.settledBlockState(22, 10, 5));
+        assertArrayEquals(new int[] {VOID_AIR, STONE}, world.possibleStates(22, 10, 5));
+        assertArrayEquals(new int[] {VOID_AIR}, world.possibleStates(22, 400, 5)); // above the build height: void air either way
+        sync();
+        assertEquals(VOID_AIR, world.settledBlockState(22, 10, 5));
+        assertArrayEquals(new int[] {VOID_AIR}, world.possibleStates(22, 10, 5));
+        // a change processed before the forget: the forgotten chunk holds it
+        loadStone(1, 0);
+        out(new ClientboundPacket.BlockUpdate(new BlockPosition(22, 10, 5), DIRT));
+        sync();
+        out(new ClientboundPacket.ForgetLevelChunk(1, 0));
+        assertArrayEquals(new int[] {VOID_AIR, DIRT}, world.possibleStates(22, 10, 5));
+        sync();
+        // a change the client may not have processed before it: the state before the change is not kept
+        loadStone(1, 0);
+        sync();
+        out(new ClientboundPacket.BlockUpdate(new BlockPosition(22, 10, 5), DIRT));
+        out(new ClientboundPacket.ForgetLevelChunk(1, 0));
+        assertEquals(null, world.possibleStates(22, 10, 5));
+        assertArrayEquals(new int[] {VOID_AIR, STONE}, world.possibleStates(23, 10, 5));
+        sync();
+        // forgotten twice with a load between, none processed: either may still be held, the first no longer here
+        loadStone(1, 0);
+        sync();
+        out(new ClientboundPacket.ForgetLevelChunk(1, 0));
+        loadStone(1, 0);
+        out(new ClientboundPacket.ForgetLevelChunk(1, 0));
+        assertEquals(null, world.possibleStates(22, 10, 5));
+        sync();
+        // after lost events the forgotten chunk is not known
+        loadStone(1, 0);
+        sync();
+        out(new ClientboundPacket.ForgetLevelChunk(1, 0));
+        world.onEvent(new TimelineEvent.Gap(sequence++, sequence, 3));
+        assertEquals(null, world.possibleStates(22, 10, 5));
+    }
+
+    @Test
+    void aChunkInRangeOfNoViewTheClientMayStillHaveAndHeldInNoneIsTheEmptyChunk() {
+        login(2, OVERWORLD); // the client stores chunks 2 + 3 around its centre
+        loadStone(0, 0);
+        loadStone(-5, 0);
+        sync();
+        out(new ClientboundPacket.ChunkCacheCenter(4, 0));
+        assertEquals(VOID_AIR, world.settledBlockState(9 * 16, 10, 0)); // out of range of (0, 0), none held in range of (4, 0)
+        assertTrue(world.settled(9 * 16, 10, 0));
+        assertEquals(STONE, world.settledBlockState(5, 10, 5)); // in range of both
+        assertEquals(ClientWorld.UNKNOWN, world.settledBlockState(-5 * 16, 10, 0)); // held in range of (0, 0) only
+        sync();
+        // held in range of the oldest view the client may still have, out of range of the next, its slot taken there:
+        // none held here, in range again now, but the client may still have the first view and hold it
+        loadStone(5, 0);
+        sync();
+        out(new ClientboundPacket.ChunkCacheCenter(-2, 0));
+        loadStone(-6, 0); // the slot of (5, 0) in a view range of 11
+        out(new ClientboundPacket.ChunkCacheCenter(4, 0));
+        assertFalse(world.isLoaded(5, 0));
+        assertEquals(ClientWorld.UNKNOWN, world.settledBlockState(5 * 16, 10, 0));
+        assertFalse(world.settled(5 * 16, 10, 0));
+        sync();
+        assertEquals(VOID_AIR, world.settledBlockState(5 * 16, 10, 0));
+    }
+
+    @Test
     void aNewChunkIsUnsettledUntilAcknowledged() {
         login(10, OVERWORLD);
         loadStone(0, 0);
@@ -664,7 +733,34 @@ class ClientWorldTest {
         out(new ClientboundPacket.ForgetLevelChunk(0, 0));
         assertEquals(1, pool.size()); // chunk (9, 0) still holds the stone section
         out(new ClientboundPacket.ChunkCacheRadius(2)); // range 5: (9, 0) is dropped
+        assertEquals(1, pool.size()); // the forgotten chunk is kept while the client may still hold it
+        sync();
         assertEquals(0, pool.size());
+        loadStone(0, 0);
+        out(new ClientboundPacket.ForgetLevelChunk(0, 0));
+        login(10, OVERWORLD); // a new level gives back the columns kept for a forget too
+        assertEquals(0, pool.size());
+    }
+
+    @Test
+    void aClientThatLeavesTransactionsUnansweredKeepsOnlyTheLatestForgottenChunks() {
+        login(10, OVERWORLD); // the client stores 13 chunks around its centre: 27 * 27 = 729 > MAX_KEPT_FORGOTTEN
+        for (int x = -13; x <= 13; x++) {
+            for (int z = -13; z <= 13; z++) {
+                loadStone(x, z);
+            }
+        }
+        sync();
+        for (int x = -13; x <= 13; x++) {
+            for (int z = -13; z <= 13; z++) {
+                out(new ClientboundPacket.ForgetLevelChunk(x, z));
+            }
+        }
+        // none answered: the oldest forgotten chunks are given back and no longer known, the latest still are
+        assertEquals(null, world.possibleStates(-13 * 16, 10, -13 * 16));
+        assertArrayEquals(new int[] {VOID_AIR, STONE}, world.possibleStates(13 * 16, 10, 13 * 16));
+        sync();
+        assertArrayEquals(new int[] {VOID_AIR}, world.possibleStates(-13 * 16, 10, -13 * 16));
     }
 
 

@@ -241,10 +241,28 @@ final class Terrain {
             if (!(offset > 1.0E-5F)) {
                 return support;
             }
-            String block = world.states().block(state(world, support));
-            boolean fence = block.endsWith("_fence");
-            boolean wallOrGate = block.endsWith("_wall") || block.endsWith("_fence_gate");
-            return (!((double) offset <= 0.5) || !fence) && !wallOrGate ? support.atY(Colliders.floor(y - offset)) : support;
+            // where which state the client holds is not known, each it may hold must give the same position
+            int known = world.blockState(support.x(), support.y(), support.z());
+            int[] possible = known != dev.whynotac.world.ClientWorld.UNKNOWN ? new int[] {known}
+                    : world.possibleStates(support.x(), support.y(), support.z());
+            if (possible == null || possible.length == 0) {
+                throw new Colliders.Unknown("unknown block at " + support);
+            }
+            Boolean column = null;
+            for (int s : possible) {
+                if (s == dev.whynotac.world.ClientWorld.UNKNOWN || !world.states().isValid(s)) {
+                    throw new Colliders.Unknown("unknown block at " + support);
+                }
+                String block = world.states().block(s);
+                boolean fence = block.endsWith("_fence");
+                boolean wallOrGate = block.endsWith("_wall") || block.endsWith("_fence_gate");
+                boolean below = (!((double) offset <= 0.5) || !fence) && !wallOrGate;
+                if (column != null && column != below) {
+                    throw new Colliders.Unknown("unknown block at " + support);
+                }
+                column = below;
+            }
+            return column ? support.atY(Colliders.floor(y - offset)) : support;
         }
         return new BlockPos(Colliders.floor(x), Colliders.floor(y - offset), Colliders.floor(z));
     }

@@ -168,4 +168,40 @@ class UnheldChunkTest {
         assertThrows(Colliders.Unknown.class, () -> Terrain.fluidPushing(world(ClientWorld.UNKNOWN, false), box, BlockStates.FLUID_WATER, 0.014,
                 Vec3d.ZERO, true));
     }
+
+    /** The cell at (0, 63, 0) unknown, the client holding one of {@code possible} there. */
+    private static Colliders.World supportMayBe(int... possible) {
+        return new Colliders.World() {
+            @Override
+            public BlockStates states() {
+                return STATES;
+            }
+
+            @Override
+            public int blockState(int x, int y, int z) {
+                return x == 0 && y == 63 && z == 0 ? ClientWorld.UNKNOWN : VOID_AIR;
+            }
+
+            @Override
+            public int[] possibleStates(int x, int y, int z) {
+                return x == 0 && y == 63 && z == 0 ? possible : new int[] {VOID_AIR};
+            }
+
+            @Override
+            public boolean isLoaded(int chunkX, int chunkZ) {
+                return false;
+            }
+        };
+    }
+
+    @Test
+    void theColumnBelowASupportingBlockTheClientMayHoldOrNotIsKnownWhereEachGivesIt() throws Colliders.Unknown {
+        // Entity.getOnPos: a forgotten chunk's stone or the empty chunk's void air, neither a wall nor a fence gate
+        BlockPos support = new BlockPos(0, 63, 0);
+        assertEquals(new BlockPos(0, 62, 0), Terrain.onPos(supportMayBe(VOID_AIR, STONE), support, 0.5, 63.4, 0.5, 0.500001F));
+        int wall = STATES.firstStateOf("minecraft:cobblestone_wall");
+        assertThrows(Colliders.Unknown.class, () -> Terrain.onPos(supportMayBe(VOID_AIR, wall), support, 0.5, 63.4, 0.5, 0.500001F),
+                "a wall keeps the supporting block, void air the column below: not known which");
+        assertThrows(Colliders.Unknown.class, () -> Terrain.onPos(supportMayBe(), support, 0.5, 63.4, 0.5, 0.500001F));
+    }
 }

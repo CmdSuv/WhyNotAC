@@ -178,6 +178,18 @@ ilerletmek. Her adımı doğrula, commit'le, push'la, CI'ın yeşil kaldığın�
   `POSE=STANDING`'li ışınlanma ve yeniden doğuşun kendi verisi + ateş direnciyle gelen ışınlanma çapalanır.
   realclient-local 14271 → 14290, ci-397905e 14156 → 14194, boat-mount 14254 → 14273; diğerleri, UNEXPLAINED ve
   kanıtlar aynı. Yerçekimi şartının mutasyonu gözlenemez (yerçekimsiz durum zaten izlenmez): savunma derinliği.
+  Ardından görünümü aşan ışınlanma: sunucu aynı tikte eski chunk'ı unutup (`ForgetLevelChunk`) görünüm merkezini
+  taşıdığında (`ChunkCacheCenter`) istemci ikisini de henüz işlememiş olabilir. `ClientWorld.viewsAgree`: bekleyen
+  görünümlerden hiçbiri chunk'ı kapsamıyor ve güncel görünüm orada chunk tutmuyorsa her görünüm boş chunk'ı (void air)
+  okur (kapsam dışı konum boş okunur; güncel görünümün yuvası son görünüm değişiminden beri o chunk'ı tutamaz: yüklemesi
+  ya da düşürülmesi beklerdi, kapsamdaki başka chunk o yuvayı paylaşmaz). Eski görünümün kapsayıp ara görünümün
+  kapsamadığı karışık durum bilinmez kalır. `ClientWorld.forgotten`: unutmanın düşürdüğü sütun, istemci unutmayı
+  işleyene dek saklanır; tek bekleyen değişikliği unutma olan chunk'ta `possibleStates` = {void air, sütundaki durum}
+  (blokta bekleyen değişiklik ya da istemci tahmini yoksa; olay kaybından sonra bayat; işlemleri yanıtlamayan istemciye
+  karşı en fazla `MAX_KEPT_FORGOTTEN = 512` sütun saklanır, en eskisi bırakılınca bilinmez okunur). `Terrain.onPos`: destek
+  bloğunun durumu bilinmiyorsa her olası durum aynı konumu vermeli (duvar/çit kapısı ayrımı). Işınlanmanın ilk tiki eski
+  desteği okur (sürtünme ve hız çarpanı taşta ve void air'de aynı). realclient-local 14290 → 14304, ci-397905e
+  14194 → 14218, boat-mount 14273 → 14281; diğerleri, UNEXPLAINED ve tüm kontrollerin kanıtları aynı.
 - **Dağıtım:** derlenmiş eklenti depoda `dist/WhyNotAC.jar`; her kod değişikliğinde yeniden derle
   (`./gradlew :whynotac-paper:jar`), kopyala, commit'le ve sahibe gönder.
 

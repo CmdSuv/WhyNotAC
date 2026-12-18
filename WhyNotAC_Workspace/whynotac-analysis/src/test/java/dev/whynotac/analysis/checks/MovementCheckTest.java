@@ -5292,6 +5292,52 @@ class MovementCheckTest {
     }
 
     /**
+     * Into chunk (13, 0), out of the view the client had, the server forgetting the chunk the player stood in and moving
+     * the view's centre there before the client's first tick, none of it processed yet as far as anyone knows. The
+     * destination reads void air under either view (the client holds none there), and the old ground's supporting block,
+     * which the first tick still reads, is stone or void air, alike for friction and the speed factor. The first tick
+     * is still; then the player falls through the empty chunk.
+     */
+    private int teleportAcrossTheView() throws Exception {
+        ticks(3, NONE, 0.0F, 0.0F);
+        int start = ticks.size();
+        int id = ++teleportId;
+        double x = 13 * 16 + 4.5;
+        out(new ClientboundPacket.PlayerPosition(id, new Vec3d(x, 64.0, 4.5), Vec3d.ZERO, 0.0F, 0.0F, Set.of()));
+        int teleported = ping();
+        out(new ClientboundPacket.ForgetLevelChunk(0, 0));
+        ping();
+        out(new ClientboundPacket.ChunkCacheCenter(13, 0));
+        ping();
+        in(new ServerboundPacket.AcceptTeleportation(id));
+        in(new ServerboundPacket.MovePlayer(x, 64.0, 4.5, 0.0F, 0.0F, true, true, false, false));
+        acknowledge(teleported); // only the teleport is known processed before the tick
+        in(new ServerboundPacket.MovePlayer(x, 64.0, 4.5, Float.NaN, Float.NaN, true, false, false, false));
+        in(new ServerboundPacket.ClientTickEnd());
+        return start;
+    }
+
+    @Test
+    void aTeleportIntoAChunkOutOfTheViewTheClientHadIsFollowed() throws Exception {
+        int start = teleportAcrossTheView();
+        in(new ServerboundPacket.MovePlayer(13 * 16 + 4.5, 64.0 + (0.0 - 0.08) * 0.98F, 4.5, Float.NaN, Float.NaN, true, false, false, false));
+        in(new ServerboundPacket.ClientTickEnd());
+        List<MovementTracker.Tick> segment = ticks.subList(start, ticks.size());
+        assertEquals(2, segment.size(), String.valueOf(segment));
+        assertTrue(segment.stream().allMatch(t -> t.outcome() == MovementTracker.Outcome.EXPLAINED), String.valueOf(segment));
+        assertEquals(List.of(), evidence);
+    }
+
+    @Test
+    void hoveringAfterATeleportIntoAChunkOutOfTheViewTheClientHadIsNoVanillaMove() throws Exception {
+        int start = teleportAcrossTheView();
+        in(new ServerboundPacket.ClientTickEnd()); // no fall: the second tick sends nothing
+        List<MovementTracker.Tick> segment = ticks.subList(start, ticks.size());
+        assertEquals(MovementTracker.Outcome.EXPLAINED, segment.getFirst().outcome(), String.valueOf(segment));
+        assertEquals(MovementTracker.Outcome.UNEXPLAINED, segment.getLast().outcome(), String.valueOf(segment));
+    }
+
+    /**
      * Into chunk (2, 0), which the client holds none of, standing (its ground carries over the teleport); the chunk comes
      * just before the client's first tick there, which may come before or after the client processed it.
      */

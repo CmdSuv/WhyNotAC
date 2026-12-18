@@ -85,6 +85,19 @@ public final class ClientWorld {
      */
     private final LongCounterMap freshChunks = new LongCounterMap();
     /**
+     * For each chunk a waiting forget dropped from the view ({@code Pending.FORGOTTEN_CHUNK}), the columns dropped, oldest
+     * first: until the client processes the forget it may still hold the column, so its blocks are kept until then.
+     */
+    private final Map<Long, ArrayDeque<Column>> forgotten = new HashMap<>();
+    /**
+     * The columns in {@link #forgotten} whose blocks are still kept, oldest first: at most {@link #MAX_KEPT_FORGOTTEN}, as a
+     * client that leaves transactions unanswered would otherwise keep every chunk it ever left. One given back reads as not
+     * known ({@link #forgottenStates}).
+     */
+    private final ArrayDeque<Column> keptForgotten = new ArrayDeque<>();
+    /** A view distance of 10's chunks, all forgotten at once ({@code (2 * 10 + 1)^2 = 441}), fit. */
+    static final int MAX_KEPT_FORGOTTEN = 512;
+    /**
      * The login or respawn that gave the client a new level while it held one ({@code handleLogin}, or
      * {@code handleRespawn} into another dimension: a new {@code ClientLevel}), until the client answers a transaction
      * sent after it; {@code Long.MIN_VALUE}: none. Until then the client may still be in the old level, whose blocks are
@@ -255,10 +268,20 @@ public final class ClientWorld {
 
     private void release() {
         dropAll();
+        dropForgotten();
         storage = null;
         if (!sharedLedger) {
             ledger.clear();
         }
+    }
+
+    /** Gives back the sections of every column kept for a waiting forget. */
+    private void dropForgotten() {
+        for (ArrayDeque<Column> columns : forgotten.values()) {
+            columns.forEach(this::drop);
+        }
+        forgotten.clear();
+        keptForgotten.clear();
     }
 
     /** Gives back every column's sections (also columns outside the view kept in their slots). */
@@ -343,8 +366,13 @@ public final class ClientWorld {
                 change(sequence, (long) forget.x() << 4, Long.MIN_VALUE, (long) forget.z() << 4, ((long) forget.x() << 4) + 15, Long.MAX_VALUE,
                         ((long) forget.z() << 4) + 15);
                 if (dropped != null) {
-                    drop(dropped);
-                    pend(sequence, Pending.CHUNK, chunkKey(forget.x(), forget.z()));
+                    // kept (not given back) until the client processed the forget: until then it may hold it
+                    forgotten.computeIfAbsent(chunkKey(forget.x(), forget.z()), k -> new ArrayDeque<>()).addLast(dropped);
+                    keptForgotten.addLast(dropped);
+                    if (keptForgotten.size() > MAX_KEPT_FORGOTTEN) {
+                        drop(keptForgotten.pollFirst());
+                    }
+                    pend(sequence, Pending.FORGOTTEN_CHUNK, chunkKey(forget.x(), forget.z()));
                 }
             }
             case ClientboundPacket.BlockUpdate update -> {
@@ -422,6 +450,15 @@ public final class ClientWorld {
             if (p.kind == Pending.FRESH_CHUNK) {
                 freshChunks.decrement(p.key);
             }
+            if (p.kind == Pending.FORGOTTEN_CHUNK) {
+                ArrayDeque<Column> columns = forgotten.get(p.key);
+                Column column = columns.pollFirst();
+                keptForgotten.remove(column);
+                drop(column);
+                if (columns.isEmpty()) {
+                    forgotten.remove(p.key);
+                }
+            }
             if (p.kind == Pending.BLOCK) {
                 previousStates.computeIfPresent(p.key, (k, before) -> {
                     before.pollFirst();
@@ -471,6 +508,7 @@ public final class ClientWorld {
         }
         serverChunkRadius = chunkRadius;
         dropAll();
+        dropForgotten();
         storage = new Storage(Storage.range(chunkRadius));
         // Everything known about the old world is gone; what is in flight belongs to the new one.
         unsettledBlocks.clear();
@@ -789,6 +827,7 @@ public final class ClientWorld {
         if (storage != null) {
             storage.forEach(column -> column.stale = true);
         }
+        forgotten.values().forEach(columns -> columns.forEach(column -> column.stale = true));
     }
 
     private static boolean isWorldPacket(String type) {
@@ -848,10 +887,8 @@ public final class ClientWorld {
         if (!unsettledChunks.isEmpty() && unsettledChunks.containsKey(chunkKey(cx, cz))) {
             return false;
         }
-        for (View view : pendingViews) {
-            if (view.inRange(cx, cz) != storage.inRange(cx, cz)) {
-                return false;
-            }
+        if (!pendingViews.isEmpty() && !viewsAgree(cx, cz)) {
+            return false;
         }
         if (unsettledBlocks.isEmpty() && predictions.isEmpty()) {
             return true;
@@ -859,6 +896,26 @@ public final class ClientWorld {
         long key = blockKey(x, y, z);
         return (unsettledBlocks.isEmpty() || !unsettledBlocks.containsKey(key))
                 && (predictions.isEmpty() || !predictions.containsKey(key));
+    }
+
+    /**
+     * True if every view the client may still have (each waiting change of the view or its radius) reads this chunk
+     * position as the current one does, where no change to the chunk itself waits: each has it in range alike, or the
+     * current view holds no chunk there and none of the waiting ones has it in range. Then every one reads the empty
+     * chunk: a view that has a position out of range reads it empty ({@code ClientChunkCache.getChunk}), and since the
+     * view last changed the current one's slot has held no chunk of this position, as a load or drop of it would still
+     * wait and no other chunk in range shares the slot.
+     */
+    private boolean viewsAgree(int cx, int cz) {
+        boolean in = storage.inRange(cx, cz);
+        boolean differs = false;
+        boolean anyIn = false;
+        for (View view : pendingViews) {
+            boolean viewIn = view.inRange(cx, cz);
+            differs |= viewIn != in;
+            anyIn |= viewIn;
+        }
+        return !differs || !anyIn && storage.get(cx, cz) == null;
     }
 
     /**
@@ -878,10 +935,8 @@ public final class ClientWorld {
         if (!unsettledChunks.isEmpty() && unsettledChunks.containsKey(chunkKey(cx, cz))) {
             return UNKNOWN;
         }
-        for (View view : pendingViews) {
-            if (view.inRange(cx, cz) != storage.inRange(cx, cz)) {
-                return UNKNOWN;
-            }
+        if (!pendingViews.isEmpty() && !viewsAgree(cx, cz)) {
+            return UNKNOWN;
         }
         if (unsettledBlocks.isEmpty() && predictions.isEmpty()) {
             return state;
@@ -1000,6 +1055,26 @@ public final class ClientWorld {
         return new int[] {placed};
     }
 
+    /**
+     * {@link #serverStates} in a chunk whose one waiting change is a forget that dropped {@code column}: before it the
+     * client holds that column where its view has the chunk in range (no load of the chunk waits, so the column is the one
+     * it loaded, and no other chunk in range shares the slot) and the empty chunk elsewhere; after it the empty chunk in
+     * any view, as a load would wait too. Null where a change to the block or the client's own prediction may hold it.
+     */
+    private int[] forgottenStates(Column column, int x, int y, int z, long key) {
+        if (y < minY || y >= minY + sections * 16) {
+            return new int[] {voidAir};
+        }
+        if (column.stale || column.sections == null || unsettledBlocks.containsKey(key) || predictions.containsKey(key)) {
+            return null;
+        }
+        int state = column.sections[(y - minY) >> 4].get(Section.index(x, y, z));
+        if (state == Section.INVALID) {
+            return null;
+        }
+        return state == voidAir ? new int[] {voidAir} : new int[] {voidAir, state};
+    }
+
     /** {@link #possibleStatesBefore} where no prediction of the client's holds the position. */
     private int[] serverStates(int x, int y, int z, long key, int now) {
         return serverStates(x, y, z, key, now, Long.MIN_VALUE);
@@ -1013,6 +1088,10 @@ public final class ClientWorld {
         // a chunk whose one waiting change is a load where the client could hold none: it holds that chunk or the empty one
         boolean fresh = false;
         if (unsettledChunks.containsKey(chunk)) {
+            ArrayDeque<Column> dropped = forgotten.get(chunk);
+            if (unsettledChunks.get(chunk) == 1 && dropped != null) {
+                return forgottenStates(dropped.peekFirst(), x, y, z, key);
+            }
             if (unsettledChunks.get(chunk) != 1 || freshChunks.get(chunk) != 1) {
                 return null;
             }
@@ -3474,6 +3553,8 @@ public final class ClientWorld {
         static final int CHUNK = 1;
         /** A load of a chunk the client could hold none of before it ({@link #fresh}). */
         static final int FRESH_CHUNK = 2;
+        /** A forget that dropped a column the client held ({@link #forgotten}). */
+        static final int FORGOTTEN_CHUNK = 3;
     }
 
     private record View(long sequence, int centerX, int centerZ, int radius) {
