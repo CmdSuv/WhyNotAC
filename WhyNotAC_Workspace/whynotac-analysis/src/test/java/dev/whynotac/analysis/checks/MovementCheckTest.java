@@ -1773,10 +1773,54 @@ class MovementCheckTest {
 
     @Test
     void anItemThatActsOnTheBlockStillEndsTheClaimBeforeTheShield() throws Exception {
-        place(2, 64, 0, STATES.firstStateOf("minecraft:dirt"));
-        List<MovementTracker.Tick> segment = raiseTheShieldAt(2, 64, 0, "minecraft:wooden_hoe"); // HoeItem.useOn tills dirt
+        place(2, 64, 0, STONE);
+        // FlintAndSteelItem declares useOn, which sets fire beside the block on the client too: not resolved
+        List<MovementTracker.Tick> segment = raiseTheShieldAt(2, 64, 0, "minecraft:flint_and_steel");
         assertTrue(segment.get(0).outcome() == MovementTracker.Outcome.NO_CLAIM && segment.get(0).reason().startsWith("item use on a block: "),
                 String.valueOf(segment));
+        assertEquals(0, count(MovementTracker.Outcome.UNEXPLAINED), String.valueOf(ticks));
+    }
+
+    /**
+     * A hoe on dirt, then a shovel on grass, beside the player: each use on the block succeeds on the client (HoeItem.useOn,
+     * ShovelItem.useOn) and changes nothing there, so the off hand is not tried; the server tills or flattens the block and
+     * sends it with the use's acknowledgement.
+     */
+    @Test
+    void aHoeOrAShovelUsedOnTheGroundBesideThePlayerKeepsTheClaim() throws Exception {
+        String[][] uses = {{"minecraft:wooden_hoe", "minecraft:dirt", "minecraft:farmland"},
+            {"minecraft:iron_shovel", "minecraft:grass_block", "minecraft:dirt_path"}};
+        for (String[] use : uses) {
+            hold(use[0], null);
+            place(2, 64, 0, STATES.firstStateOf(use[1]));
+            ticks(3, NONE, -90.0F, 0.0F);
+            int before = ticks.size();
+            keybinds.add(new ServerboundPacket.UseItemOn(Hand.MAIN_HAND, new BlockPosition(2, 64, 0), BlockFace.UP,
+                    new Vec3d(2.5, 65.0, 0.5), false, false, ++blockSequence));
+            tick(NONE, -90.0F, 0.0F, Vec3d.ZERO);
+            out(new ClientboundPacket.BlockUpdate(new BlockPosition(2, 64, 0), STATES.firstStateOf(use[2])));
+            out(new ClientboundPacket.BlockChangedAck(blockSequence));
+            sync();
+            ticks(5, NONE, -90.0F, 0.0F);
+            List<MovementTracker.Tick> segment = ticks.subList(before, ticks.size());
+            assertTrue(segment.stream().allMatch(t -> t.outcome() == MovementTracker.Outcome.EXPLAINED), use[0] + " " + segment);
+        }
+        assertEquals(List.of(), evidence);
+    }
+
+    @Test
+    void anAxeUsedOnTheGroundStillEndsTheClaim() throws Exception {
+        // AxeItem.useOn strips, scrapes or unwaxes on the client too (no claim on what it found): not resolved
+        hold("minecraft:wooden_axe", null);
+        place(2, 64, 0, STATES.firstStateOf("minecraft:grass_block"));
+        ticks(3, NONE, -90.0F, 0.0F);
+        int before = ticks.size();
+        keybinds.add(new ServerboundPacket.UseItemOn(Hand.MAIN_HAND, new BlockPosition(2, 64, 0), BlockFace.UP,
+                new Vec3d(2.5, 65.0, 0.5), false, false, ++blockSequence));
+        tick(NONE, -90.0F, 0.0F, Vec3d.ZERO);
+        ticks(3, NONE, -90.0F, 0.0F);
+        assertTrue(ticks.get(before).outcome() != MovementTracker.Outcome.EXPLAINED
+                && ticks.get(before).reason().startsWith("item use on a block: "), String.valueOf(ticks.subList(before, ticks.size())));
         assertEquals(0, count(MovementTracker.Outcome.UNEXPLAINED), String.valueOf(ticks));
     }
 

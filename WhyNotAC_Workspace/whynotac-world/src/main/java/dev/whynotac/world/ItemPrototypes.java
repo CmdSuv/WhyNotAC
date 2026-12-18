@@ -30,7 +30,9 @@ public final class ItemPrototypes {
      * {@code speedMultiplier}), and what a use does on the client beyond slowing ({@code useKind}), and the block it places
      * ({@code places}: a {@code BlockItem} of no subclass, not consumable and without {@code minecraft:use_cooldown}, so
      * {@code BlockItem.useOn} places that block or nothing; null for every other item), and whether a use on a block does
-     * nothing with it ({@code plainUseOn}: no class of it below Item declares {@code useOn}, whose default returns PASS).
+     * nothing with it on the client ({@code plainUseOn}: no class of it below Item declares {@code useOn}, whose default
+     * returns PASS, but HoeItem and ShovelItem, whose {@code useOn} changes neither the block nor the stack on the client:
+     * the server tills, flattens or dowses and sends the block).
      */
     public record Prototype(String key, Stack.AttackRange attackRange, String useRemainder, String swapSlot, boolean piercing, boolean stable,
             boolean useCanSprint, float useSpeed, UseKind useKind, Tool tool, String places, boolean plainUseOn) {}

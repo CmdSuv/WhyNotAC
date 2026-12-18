@@ -2593,10 +2593,11 @@ public final class MovementTracker {
                 return "a use not resolved took from the stack";
             }
             if (!views.isEmpty() && plainInEveryView(views, slot) && (world.clickedInert(use.sequence()) || sameInertBlock(inert, use, in))) {
-                // Nothing in the hand, or an item whose useOn is Item's (PASS), and nothing the block does with it. The use
-                // before in this tick, on the same block and inert, tells it as well: the client processes no packet between
-                // two uses of one tick (Minecraft.handleKeybinds), and that one changed nothing there, nor did an item use
-                // between them.
+                // Nothing in the hand, or an item whose useOn is Item's (PASS) or changes nothing on the client (a hoe or a
+                // shovel: the server's block comes as any other, ItemPrototypes.plainUseOn), and nothing the block does with
+                // it. The use before in this tick, on the same block and inert, tells it as well: the client processes no
+                // packet between two uses of one tick (Minecraft.handleKeybinds), and that one changed nothing there, nor did
+                // an item use between them.
                 world.resolveUse(use.sequence(), null, 0);
                 inert = use;
                 in.resolvedBlockUses = i + 1;
@@ -2780,8 +2781,8 @@ public final class MovementTracker {
     }
 
     /**
-     * In every inventory state the hand slot's stack is known, and is empty or of an item that does nothing on a block
-     * ({@link ItemPrototypes.Prototype#plainUseOn}); one that may be gone ({@code mayBeNone}) is that item or nothing.
+     * In every inventory state the hand slot's stack is known, and is empty or of an item that does nothing on a block on
+     * the client ({@link ItemPrototypes.Prototype#plainUseOn}); one that may be gone ({@code mayBeNone}) is that item or nothing.
      */
     private static boolean plainInEveryView(List<ClientInventory.View> views, int slot) {
         for (ClientInventory.View v : views) {

@@ -201,6 +201,12 @@ ilerletmek. Her adımı doğrula, commit'le, push'la, CI'ın yeşil kaldığın�
   (her dal istemcinin yapabileceği bir durum: üst küme, doğruluk bozulmaz). Hiç itmeyen dal bir tik için itmeyi yok
   sayan hileyi açıklayabilir; sonraki tikte iki aday da iterse yakalanır (test). b 10763 → 10933 (%100), a 9951 →
   10424 (30 UNEXPLAINED aynı tikler), diğer kayıtlar ve tüm kontrollerin kanıtları aynı; süre ~%7 arttı.
+  Ardından alet kullanımı: çapa ya da kürek bir bloğa kullanılınca izleme düşüyordu (yalnızca `useOn`'u olmayan eşyalar
+  "etkisiz" sayılıyordu). 1.21.11 istemci bayt kodu: `HoeItem.useOn` bloğu okuyup ses çalar, sürmeyi ve aşınmayı yalnızca
+  sunucuda yapar; `ShovelItem.useOn` patika için ses, yanan kamp ateşi için `CampfireBlock.dowse` (istemcide parçacık) ve
+  bloğu yalnızca sunucuda değiştirir. Veri testi bu iki sınıfı `plain-use-on` sayar (`CLIENT_INERT_USE_ON`); sunucunun
+  gönderdiği toprak/patika her blok güncellemesi gibi izlenir. Balta istemcide de soyduğundan çözülmez (gerçek istemci
+  koşusundaki balta aşaması bu yüzden iddiayı bilerek bırakır). Elimizdeki kayıtlarda çapa/kürek yok: kanıtlar ve kapsam aynı.
 - **Dağıtım:** derlenmiş eklenti depoda `dist/WhyNotAC.jar`; her kod değişikliğinde yeniden derle
   (`./gradlew :whynotac-paper:jar`), kopyala, commit'le ve sahibe gönder.
 

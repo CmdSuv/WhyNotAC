@@ -101,11 +101,24 @@ class ItemPrototypesDataTest {
     }
 
     /**
-     * {@code plain-use-on} where no class between the item's and Item declares {@code useOn}: Item.useOn returns PASS, so a
-     * use on a block does nothing with the item (ItemStack.useOn calls it alone; MultiPlayerGameMode.performUseItemOn).
+     * Item classes whose {@code useOn} changes neither a block nor the stack on the client (1.21.11 client bytecode, every
+     * path read): HoeItem.useOn looks the clicked block up and tests it (reads only), plays a sound, and tills and wears
+     * the hoe only where the level is not the client's ({@code isClientSide}); ShovelItem.useOn plays a sound for a path,
+     * or for a lit campfire calls {@code CampfireBlock.dowse} (on the client: particles and a game event, which the
+     * client's level drops), and sets the block and wears the shovel only where the level is not the client's.
+     */
+    private static final java.util.Set<String> CLIENT_INERT_USE_ON = java.util.Set.of("HoeItem", "ShovelItem");
+
+    /**
+     * {@code plain-use-on} where no class between the item's and Item declares {@code useOn} (Item.useOn returns PASS), or
+     * only a {@link #CLIENT_INERT_USE_ON} class does: a use on a block does nothing with the item on the client
+     * (ItemStack.useOn calls it alone; MultiPlayerGameMode.performUseItemOn).
      */
     private static String useOn(Item item) {
         for (Class<?> k = item.getClass(); k != Item.class; k = k.getSuperclass()) {
+            if (CLIENT_INERT_USE_ON.contains(k.getSimpleName())) {
+                continue;
+            }
             for (java.lang.reflect.Method m : k.getDeclaredMethods()) {
                 if (m.getName().equals("useOn") && !java.lang.reflect.Modifier.isStatic(m.getModifiers())) {
                     return "-";
