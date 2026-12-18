@@ -2,6 +2,7 @@ package dev.whynotac.analysis.checks;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import dev.whynotac.analysis.evidence.Admissibility;
@@ -51,6 +52,7 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.EnumSource;
+import org.junit.jupiter.params.provider.ValueSource;
 
 /**
  * The check over a client that runs the same on-foot step and sends what {@code LocalPlayer} sends: its own
@@ -749,20 +751,29 @@ class MovementCheckTest {
      * it ({@link #boats}) until it mounts.
      */
     private void boatOnGround(double x, double z) throws Colliders.Unknown {
-        out(ClientboundPacket.AddEntity.received(BOAT, new UUID(4, 4), "minecraft:oak_boat", x, 64.0, z, Vec3d.ZERO, (byte) 0, (byte) 0, (byte) 0, 0));
-        out(new ClientboundPacket.EntityPositionSync(BOAT, new Vec3d(x, 64.0, z), Vec3d.ZERO, 0.0F, 0.0F, true));
+        boatOnGround(x, 64.0, z);
+    }
+
+    /** As {@link #boatOnGround(double, double)}, on the ground at height {@code y}. */
+    private void boatOnGround(double x, double y, double z) throws Colliders.Unknown {
+        out(ClientboundPacket.AddEntity.received(BOAT, new UUID(4, 4), "minecraft:oak_boat", x, y, z, Vec3d.ZERO, (byte) 0, (byte) 0, (byte) 0, 0));
+        out(new ClientboundPacket.EntityPositionSync(BOAT, new Vec3d(x, y, z), Vec3d.ZERO, 0.0F, 0.0F, true));
         sync();
-        boats.add(new double[] {x, 64.0, z});
+        boats.add(new double[] {x, y, z});
         ticks(4, NONE, 30.0F);
     }
 
     /** The server puts the player on the boat; the client handles it before its next tick, the boat then as it held it. */
     private void mount(double x, double z) throws Colliders.Unknown {
+        mount(x, 64.0, z);
+    }
+
+    private void mount(double x, double y, double z) throws Colliders.Unknown {
         out(new ClientboundPacket.SetPassengers(BOAT, new int[] {SELF}));
         sync();
         boats.clear(); // ridden: not one the player walks among (isPassengerOfSameVehicle), and it moves
-        boat = new BoatState(x, 64.0, z, Vec3d.ZERO, 0.0F, 0.0F, 0.0F, Boat.status(x, 64.0, z, GROUND), 0.0, 0.0, true, false, false, false,
-                Boat.supportingBlock(x, 64.0, z, GROUND), false, Vec3d.ZERO);
+        boat = new BoatState(x, y, z, Vec3d.ZERO, 0.0F, 0.0F, 0.0F, Boat.status(x, y, z, GROUND), 0.0, 0.0, true, false, false, false,
+                Boat.supportingBlock(x, y, z, GROUND), false, Vec3d.ZERO);
     }
 
     /** One ride tick: the boat's (PaddleBoat), then the passenger's (its input, its rotation, the vehicle's move moved by {@code cheat}). */
@@ -4713,6 +4724,103 @@ class MovementCheckTest {
         assertEquals(List.of(), evidence);
         tick(FORWARD, 30.0F, 0.0F, new Vec3d(0.0, 0.25, 0.0));
         assertTrue(count(MovementTracker.Outcome.UNEXPLAINED) >= 1, String.valueOf(ticks.subList(dismountIdx, ticks.size())));
+    }
+
+    /**
+     * A pool of still water three deep cut into the stone (x 1..8, z -3..3, y 61..63) and an oak boat sunk on its floor
+     * at (4.5, 61, 0.5), its top under the water's (AbstractBoat.isUnderwater); the player rides it ten ticks with
+     * {@code last} the last ride tick's keys, the boat staying under the water. {@code lower}: a cell of the pool that
+     * holds water a level lower (null: none).
+     */
+    private void rideABoatUnderStillWater(PlayerState.Keys last, BlockPosition lower) throws Colliders.Unknown {
+        int water = STATES.firstStateOf("minecraft:water"); // level=0: a source
+        for (int x = 1; x <= 8; x++) {
+            for (int z = -3; z <= 3; z++) {
+                for (int y = 61; y <= 63; y++) {
+                    place(x, y, z, water);
+                }
+            }
+        }
+        if (lower != null) {
+            place(lower.x(), lower.y(), lower.z(), STATES.stateOf("minecraft:water", "level=1"));
+        }
+        ticks(5, NONE, 30.0F);
+        boatOnGround(4.5, 61.0, 0.5);
+        mount(4.5, 61.0, 0.5);
+        for (int i = 0; i < 9; i++) {
+            rideTick(FORWARD, Vec3d.ZERO);
+        }
+        rideTick(last, Vec3d.ZERO);
+        assertEquals(BoatState.Status.UNDER_WATER, boat.status(), String.valueOf(boat));
+    }
+
+    /**
+     * The motion the passenger's last tick under the sunk boat left (Entity.rideTick, then LivingEntity.travelInWater):
+     * from rest, the rider's forward key at 0.98F at the water's 0.02F, the water's slowdown 0.8F, then gravity a
+     * sixteenth ({@code getFluidFallingAdjustedMovement}); {@code up} more on the way, slowed by the water's 0.8F.
+     */
+    private static Vec3d waterSeat(double up) {
+        Vec3d input = Vec3d.inputVector(new Vec3d(0.0, 0.0, 0.98F), 0.02F, 30.0F);
+        return new Vec3d(input.x() * 0.8F, up * 0.8F - 0.08 / 16.0, input.z() * 0.8F);
+    }
+
+    /** The dismount into the pool at (6.5, y, 0.5) (61: onto its floor), keeping {@code motion}; the player wholly in the water. */
+    private int dismountInThePool(double y, Vec3d motion) {
+        dismountKeepingMotion(6.5, y, 0.5, null, motion);
+        player = new PlayerState(6.5, y, 0.5, motion, 30.0F, 0.0F, false, false, false, false, false, 0.0,
+                false, false, false, PlayerState.Pose.STANDING, NONE, 0, 0, 0, null, false, Vec3d.ZERO,
+                false, true, false, false, Boolean.TRUE, 0);
+        return ticks.size();
+    }
+
+    /**
+     * A dismount from a boat under still water: the passenger's last tick traveled in the water (the boat under it lets
+     * the water touch it, Entity.updateInWaterStateAndDoWaterCurrentPushing), which no current pushed, so the first tick
+     * on foot, in the middle of the water where the motion's every part shows, is followed at once.
+     */
+    @Test
+    void aDismountFromABoatUnderStillWaterReanchorsAtOnce() throws Exception {
+        rideABoatUnderStillWater(FORWARD, null);
+        int dismountIdx = dismountInThePool(61.5, waterSeat(0.0));
+        ticks(5, FORWARD, 30.0F);
+        List<MovementTracker.Tick> post = ticks.subList(dismountIdx, ticks.size());
+        assertEquals("anchored: dismounted", post.getFirst().reason(), String.valueOf(post));
+        assertTrue(post.subList(1, post.size()).stream().allMatch(t -> t.outcome() == MovementTracker.Outcome.EXPLAINED), String.valueOf(post));
+        assertEquals(List.of(), evidence);
+        tick(FORWARD, 30.0F, 0.0F, new Vec3d(0.0, 0.25, 0.0));
+        assertTrue(count(MovementTracker.Outcome.UNEXPLAINED) >= 1, String.valueOf(ticks.subList(dismountIdx, ticks.size())));
+    }
+
+    /**
+     * Water flowing within the seat's reach (a lower level among the sources: it and they flow, FlowingFluid.getFlow):
+     * where in that reach the seat sat the vehicle's position does not tell, so the passenger's last tick may have taken
+     * a current's push. Here it took none, yet the first tick on foot is not anchored on the seat's motion, and is no
+     * finding.
+     */
+    @Test
+    void aDismountFromABoatUnderWaterWithACurrentWithinTheSeatsReachIsNotAnchoredOnIt() throws Exception {
+        rideABoatUnderStillWater(FORWARD, new BlockPosition(2, 63, -2)); // far from the seat, in its reach
+        int dismountIdx = dismountInThePool(61.5, waterSeat(0.0));
+        ticks(5, FORWARD, 30.0F);
+        List<MovementTracker.Tick> post = ticks.subList(dismountIdx, ticks.size());
+        assertNotEquals("anchored: dismounted", post.getFirst().reason(), String.valueOf(post));
+        assertEquals(List.of(), evidence, String.valueOf(post));
+    }
+
+    /**
+     * Jump or sneak held in the last ride tick under water moves the passenger up ({@code jumpInLiquid}) or down
+     * ({@code goDownInWater}) by 0.04 before its move, into what the seat does not tell: not anchored on the seat (not
+     * even where the floor the dismount lands on takes up that motion), and no finding.
+     */
+    @ParameterizedTest
+    @ValueSource(booleans = {true, false})
+    void aDismountFromABoatUnderWaterWithJumpOrSneakHeldIsNoFinding(boolean jump) throws Exception {
+        rideABoatUnderStillWater(new PlayerState.Keys(true, false, false, false, jump, !jump, false), null);
+        int dismountIdx = dismountInThePool(61.0, waterSeat(jump ? 0.04F : -0.04F));
+        ticks(5, FORWARD, 30.0F);
+        List<MovementTracker.Tick> post = ticks.subList(dismountIdx, ticks.size());
+        assertNotEquals("anchored: dismounted", post.getFirst().reason(), String.valueOf(post));
+        assertEquals(List.of(), evidence, String.valueOf(post));
     }
 
     @Test

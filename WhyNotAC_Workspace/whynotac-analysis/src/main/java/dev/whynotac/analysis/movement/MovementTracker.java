@@ -3594,15 +3594,20 @@ public final class MovementTracker {
             return null; // its seats where its type puts them: within the reach around its position
         }
         boolean boat = type.endsWith("_boat") || type.endsWith("_raft");
+        // AbstractBoat.isUnderWater, by this tick's status: the water then touches its passenger
+        // (Entity.updateInWaterStateAndDoWaterCurrentPushing), which no current may push (OnFoot.stillSeatWater)
+        boolean underWater = false;
         if (boat) {
             if (riding == null || riding.outcome() != Outcome.EXPLAINED || ride == null || ride.unclaimed != null || ride.states.isEmpty()) {
                 return null;
             }
             for (BoatState s : ride.states) {
-                if (s.status() == BoatState.Status.UNDER_WATER || s.status() == BoatState.Status.UNDER_FLOWING_WATER) {
-                    return null; // AbstractBoat.isUnderWater: its passenger is in the water
-                }
+                underWater |= s.status() == BoatState.Status.UNDER_WATER || s.status() == BoatState.Status.UNDER_FLOWING_WATER;
             }
+        }
+        PlayerState.Keys keys = baseSent.input(); // this tick's: the input it sends follows the tick that used it
+        if (underWater && (keys.jump() || keys.shift())) {
+            return null; // jumpInLiquid, goDownInWater: up or down into what the seat does not tell
         }
         if (!self.border().known() && !self.border().farFrom(minX, minZ, maxX, maxZ, BORDER_MARGIN)) {
             return null;
@@ -3611,6 +3616,10 @@ public final class MovementTracker {
         try {
             if (!OnFoot.cleanSeatSpace((int) Math.floor(minX), (int) Math.floor(minY), (int) Math.floor(minZ), (int) Math.floor(maxX),
                     (int) Math.floor(maxY), (int) Math.floor(maxZ), view, boat)) {
+                return null;
+            }
+            if (underWater && !OnFoot.stillSeatWater((int) Math.floor(minX), (int) Math.floor(minY), (int) Math.floor(minZ),
+                    (int) Math.floor(maxX), (int) Math.floor(maxY), (int) Math.floor(maxZ), view)) {
                 return null;
             }
         } catch (Colliders.Unknown e) {
@@ -3623,11 +3632,15 @@ public final class MovementTracker {
                 (int) Math.floor(maxZ) + MOVER_MARGIN, Long.MIN_VALUE + 1)) {
             return null;
         }
-        PlayerState.Keys keys = baseSent.input(); // this tick's: the input it sends follows the tick that used it
         boolean slowFalling = self.effects().slowFalling();
         Set<Vec3d> out = new LinkedHashSet<>();
         out.add(OnFoot.seatMotion(keys, rot.yaw(), false, slowFalling));
         out.add(OnFoot.seatMotion(keys, rot.yaw(), true, slowFalling));
+        if (underWater) { // its box in the water the boat is under, or (where its seat sits clear of it) not
+            boolean dolphinsGrace = self.effects().dolphinsGrace();
+            out.add(OnFoot.waterSeatMotion(keys, rot.yaw(), false, slowFalling, dolphinsGrace));
+            out.add(OnFoot.waterSeatMotion(keys, rot.yaw(), true, slowFalling, dolphinsGrace));
+        }
         return List.copyOf(out);
     }
 

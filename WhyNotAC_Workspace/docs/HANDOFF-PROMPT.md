@@ -160,6 +160,15 @@ ilerletmek. Her adımı doğrula, commit'le, push'la, CI'ın yeşil kaldığın�
   = `isLocalPlayer`); `handleTeleportEntity` ise taşır. Artık tekne/salda yalnızca Teleport ve Vehicle sıfırlar
   (atlar/domuz eskisi gibi: denetim eyere/havuçlu çubuğa bağlı). realclient-local 14205 → 14226; diğerleri, UNEXPLAINED
   ve kanıtlar aynı.
+  Ardından su altındaki tekneden iniş: tekne su altındaysa (`AbstractBoat.isUnderWater`, bu tikin durumu) yolcunun
+  kendi tiki suyla yürür (`Entity.updateInWaterStateAndDoWaterCurrentPushing` suyu ona değdirir; `travelInFluid` →
+  `travelInWater`: 0,02 girdi, yavaşlama 0,8 / koşarken 0,9 / yunus lütfuyla 0,96, yerçekimi `/16`,
+  `getFluidFallingAdjustedMovement`). `OnFoot.waterSeatMotion` bunu birebir hesaplar; koltuğun yeri bilinmediğinden
+  hava adayları da kalır (yolcu kutusu suya değmiyorsa). Şartlar: koltuk bölgesinde akıntı yok (`OnFoot.stillSeatWater`:
+  her su hücresinin `Terrain.flow`'u sıfır), zıplama/eğilme basılı değil (`jumpInLiquid`/`goDownInWater` hareketi
+  koltuğun söylemediği yere taşır). İlk tik birebir eşleşmezse çapa atılmaz (yanlış aday bulgu üretmez).
+  realclient-local 14226 → 14271, ci-397905e 14073 → 14156, boat-mount 14210 → 14254, tam parkur 20216 → 20261;
+  diğerleri, UNEXPLAINED ve kanıtlar aynı.
 - **Dağıtım:** derlenmiş eklenti depoda `dist/WhyNotAC.jar`; her kod değişikliğinde yeniden derle
   (`./gradlew :whynotac-paper:jar`), kopyala, commit'le ve sahibe gönder.
 

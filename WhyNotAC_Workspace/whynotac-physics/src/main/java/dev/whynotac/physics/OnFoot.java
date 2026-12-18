@@ -451,9 +451,63 @@ public final class OnFoot {
     }
 
     /**
+     * The motion a passenger's own tick leaves the player in water (decompiled 1.21.11): under a boat under water
+     * ({@code AbstractBoat.isUnderWater}) {@code Entity.updateInWaterStateAndDoWaterCurrentPushing} lets the water its box
+     * touches hold it, so {@code LivingEntity.travel} takes {@code travelInFluid}, then {@code travelInWater}, from the
+     * rest {@code Entity.rideTick} leaves: the water's slowdown (0.8, sprinting 0.9, 0.96 with dolphin's grace; no water
+     * movement efficiency), 0.02 of the rider's input ({@link Horse#riderInput}), a horizontal move, then
+     * {@code getFluidFallingAdjustedMovement} with the motion not upward: a sprinter's kept, else gravity a sixteenth
+     * (slow falling's held at -0.003). Valid only as {@link #seatMotion} is, and where the water pushes it not
+     * ({@link #stillSeatWater}), with neither jump ({@code jumpInLiquid}) nor sneak ({@code goDownInWater}) held, which
+     * would move it up or down into what its seat does not tell.
+     */
+    public static Vec3d waterSeatMotion(PlayerState.Keys keys, float yRot, boolean sprinting, boolean slowFalling, boolean dolphinsGrace) {
+        float[] input = Horse.riderInput(keys);
+        Vec3d moved = Vec3d.inputVector(new Vec3d(input[0], 0.0, input[1]), 0.02F, yRot); // moveRelative
+        float slowDown = sprinting ? 0.9F : 0.8F;
+        if (dolphinsGrace) {
+            slowDown = 0.96F;
+        }
+        Vec3d v = moved.multiply(slowDown, 0.8F, slowDown);
+        if (sprinting) {
+            return v;
+        }
+        double gravity = slowFalling ? Math.min(GRAVITY, 0.01) : GRAVITY; // getEffectiveGravity: the motion is not upward
+        double vy = Math.abs(v.y() - 0.005) >= 0.003 && Math.abs(v.y() - gravity / 16.0) < 0.003 ? -0.003 : v.y() - gravity / 16.0;
+        return new Vec3d(v.x(), vy, v.z());
+    }
+
+    /**
+     * Whether no water in the box (inclusive block coordinates) has a current ({@link Terrain#flow} zero), so the water a
+     * passenger's box there touches holds it ({@link #waterSeatMotion}) but pushes it not:
+     * {@code Entity.updateFluidHeightAndDoFluidPushing} adds the currents it touches only where their sum is longer than 0.
+     * A block not known throws {@link Colliders.Unknown}.
+     */
+    public static boolean stillSeatWater(int minX, int minY, int minZ, int maxX, int maxY, int maxZ, Colliders.World world)
+            throws Colliders.Unknown {
+        BlockStates states = world.states();
+        for (int bx = minX; bx <= maxX; bx++) {
+            for (int by = minY; by <= maxY; by++) {
+                for (int bz = minZ; bz <= maxZ; bz++) {
+                    BlockPos p = new BlockPos(bx, by, bz);
+                    int s = Terrain.state(world, p);
+                    if (states.fluidKind(s) == BlockStates.FLUID_WATER) {
+                        Vec3d flow = Terrain.flow(world, p, s, BlockStates.FLUID_WATER);
+                        if (flow.x() != 0.0 || flow.y() != 0.0 || flow.z() != 0.0) {
+                            return false;
+                        }
+                    }
+                }
+            }
+        }
+        return true;
+    }
+
+    /**
      * Whether the blocks in the box (inclusive block coordinates) leave a passenger's own tick to {@link #seatMotion}: no
      * fluid (bar water where {@code waterAllowed}: a boat not under water keeps its passenger out of the water,
-     * {@code Entity.updateInWaterStateAndDoWaterCurrentPushing}, so it neither pushes nor holds it), nothing that moves or
+     * {@code Entity.updateInWaterStateAndDoWaterCurrentPushing}, so it neither pushes nor holds it; under water it holds
+     * it, {@link #waterSeatMotion}, where {@link #stillSeatWater}), nothing that moves or
      * holds what is inside it ({@link #MOVING_INSIDE}), no climbable nor trapdoor, and no speed factor but 1. A block not
      * known throws {@link Colliders.Unknown}.
      */
