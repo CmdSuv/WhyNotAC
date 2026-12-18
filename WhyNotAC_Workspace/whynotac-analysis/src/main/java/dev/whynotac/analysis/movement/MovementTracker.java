@@ -3210,7 +3210,8 @@ public final class MovementTracker {
                 } else {
                     clearTeleportAnchor();
                 }
-            } else if (clearsTeleportAnchor(packet, b.self().vehicle())) {
+            } else if (clearsTeleportAnchor(packet, b.self().vehicle())
+                    && !(pendingTeleport != null && tpStage1 == null && settledByFirstTick(packet))) {
                 clearTeleportAnchor();
             }
             if (newPlayer) {
@@ -3262,6 +3263,29 @@ public final class MovementTracker {
                 && teleport.deltaMovement().z() == 0.0;
     }
 
+    /** {@code Entity}'s shared flags a move reads: sneaking ({@code FLAG_SHIFT_KEY_DOWN}), sprinting, swimming, gliding. */
+    private static final int MOVING_SHARED_FLAGS = 1 << 1 | 1 << 3 | 1 << 4 | 1 << 7;
+
+    /**
+     * Whether {@code packet}, the player's own data reaching the client after an absolute zero-motion teleport and before
+     * its first tick ({@link #tryTeleportStage1}), leaves that tick to end as it would without it: any pose (index 6,
+     * {@code Entity.DATA_POSE}: the box it resizes stays within the standing box the stage checks clean, and
+     * {@code Player.updatePlayerPose} sets the client's own after the tick), shared flags with none a move reads
+     * ({@link #MOVING_SHARED_FLAGS}), gravity (index 5 false) and no item in use (index 8: 0), the state that keyless,
+     * motionless first tick in clean dry space comes to anyway. As a respawn sends with the teleport.
+     */
+    private boolean settledByFirstTick(ClientboundPacket packet) {
+        if (!(packet instanceof ClientboundPacket.SetEntityData d) || d.entityId() != selfId) { // what it drops is no flag, pose nor size
+            return false;
+        }
+        for (ClientboundPacket.SetEntityData.DataEntry e : d.entries()) {
+            if (e.index() == 0 && (e.value() & MOVING_SHARED_FLAGS) != 0 || (e.index() == 5 || e.index() == 8) && e.value() != 0) {
+                return false;
+            }
+        }
+        return true;
+    }
+
     private boolean clearsTeleportAnchor(ClientboundPacket packet, int baseVehicle) {
         if (baseVehicle != -1) {
             return true;
@@ -3277,8 +3301,9 @@ public final class MovementTracker {
             case ClientboundPacket.TeleportEntity t -> t.entityId() == selfId;
             case ClientboundPacket.EntityPositionSync s -> s.entityId() == selfId;
             case ClientboundPacket.MoveEntity mv -> mv.entityId() == selfId;
-            case ClientboundPacket.MobEffect e -> e.entityId() == selfId;
-            case ClientboundPacket.RemoveMobEffect e -> e.entityId() == selfId;
+            // an effect the move does not read (SelfState.withEffect) leaves the anchor's ticks alone
+            case ClientboundPacket.MobEffect e -> e.entityId() == selfId && SelfState.readByMovement(e.effectKey());
+            case ClientboundPacket.RemoveMobEffect e -> e.entityId() == selfId && SelfState.readByMovement(e.effectKey());
             case ClientboundPacket.EntityEvent e -> e.entityId() == selfId && !NEUTRAL_ENTITY_EVENTS.contains(e.event());
             case ClientboundPacket.GameEvent g -> g.type() == ClientboundPacket.GameEvent.CHANGE_GAME_MODE;
             case ClientboundPacket.SetEntityData d when d.entityId() == selfId -> {

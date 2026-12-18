@@ -154,6 +154,15 @@ public record SelfState(boolean ticking, boolean positionKnown, boolean firstTic
      * until the server removes it. Effects the on-foot step does not read change nothing (speed and slowness act
      * through the attribute the server sends).
      */
+    /** Whether the on-foot move reads the effect {@code key} at all: the ones {@link #withEffect} keeps. */
+    static boolean readByMovement(String key) {
+        return switch (key) {
+            case "minecraft:jump_boost", "minecraft:levitation", "minecraft:slow_falling", "minecraft:blindness", "minecraft:dolphins_grace",
+                    "minecraft:weaving" -> true;
+            default -> false;
+        };
+    }
+
     SelfState withEffect(String key, int amplifier, boolean active) {
         int level = active ? Math.clamp(amplifier, 0, 255) + 1 : 0;
         OnFoot.Effects e = effects;

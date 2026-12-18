@@ -284,10 +284,16 @@ class MovementCheckTest {
 
     // --- the synthetic client ---
 
-    /** The server teleports the player; the client handles it before its next tick and replies. */
-    private void teleport(double x, double y, double z, float yaw, float pitch) {
+    /**
+     * The server teleports the player, {@code after} following it; the client handles them before its next tick and
+     * replies.
+     */
+    private void teleport(double x, double y, double z, float yaw, float pitch, ClientboundPacket... after) {
         int id = ++teleportId;
         out(new ClientboundPacket.PlayerPosition(id, new Vec3d(x, y, z), Vec3d.ZERO, yaw, pitch, Set.of()));
+        for (ClientboundPacket p : after) {
+            out(p);
+        }
         sync();
         player = new PlayerState(x, y, z, Vec3d.ZERO, yaw, pitch, player.onGround(), player.horizontalCollision(), player.minorHorizontalCollision(),
                 player.verticalCollision(), player.verticalCollisionBelow(), player.fallDistance(), player.sprinting(), player.sprintModifier(),
@@ -5088,6 +5094,84 @@ class MovementCheckTest {
         // An immediate cheat right after teleportAnchor is caught.
         tick(FORWARD, 0.0F, 0.0F, new Vec3d(0.0, 0.25, 0.0));
         assertTrue(count(MovementTracker.Outcome.UNEXPLAINED) >= 1, String.valueOf(ticks.subList(tpStart, ticks.size())));
+    }
+
+    /** Tracking lost (the camera away and back), standing on the stone. */
+    private void loseTrackingStanding() throws Colliders.Unknown {
+        ticks(4, NONE, 30.0F, 0.0F);
+        out(new ClientboundPacket.SetCamera(999));
+        sync();
+        tick(NONE, 30.0F, 0.0F, Vec3d.ZERO);
+        out(new ClientboundPacket.SetCamera(SELF));
+        sync();
+        tick(NONE, 30.0F, 0.0F, Vec3d.ZERO);
+        assertEquals(MovementTracker.Outcome.UNTRACKED, ticks.getLast().outcome());
+    }
+
+    private static ClientboundPacket.SetEntityData.DataEntry entry(int index, ClientboundPacket.SetEntityData.Kind kind, int value) {
+        return new ClientboundPacket.SetEntityData.DataEntry(index, kind, value);
+    }
+
+    /**
+     * The player's own data as a respawn sends it with its teleport (no shared flag, air, gravity, the standing pose, no
+     * item in use, health), and an effect the move does not read: the teleport's first tick, keyless and motionless in
+     * clean dry space, ends as it would without them, so the landing re-anchors.
+     */
+    @Test
+    void aTeleportWithTheRespawnsOwnDataReanchorsInTwoTicks() throws Exception {
+        loseTrackingStanding();
+        teleport(12.5, 64.0, 12.5, 0.0F, 0.0F,
+                new ClientboundPacket.SetEntityData(SELF, List.of(entry(0, ClientboundPacket.SetEntityData.Kind.BYTE, 0),
+                        entry(1, ClientboundPacket.SetEntityData.Kind.INT, 300), entry(5, ClientboundPacket.SetEntityData.Kind.BOOLEAN, 0),
+                        entry(6, ClientboundPacket.SetEntityData.Kind.POSE, 0), entry(8, ClientboundPacket.SetEntityData.Kind.BYTE, 0),
+                        entry(9, ClientboundPacket.SetEntityData.Kind.FLOAT, Float.floatToIntBits(20.0F))), 4),
+                new ClientboundPacket.MobEffect(SELF, "minecraft:fire_resistance", 0, 1200, 0));
+        int tpStart = ticks.size();
+        tick(NONE, 0.0F, 0.0F, Vec3d.ZERO);
+        tick(NONE, 0.0F, 0.0F, Vec3d.ZERO);
+        assertEquals("anchored: teleported", ticks.getLast().reason(), String.valueOf(ticks.subList(tpStart, ticks.size())));
+        ticks(5, FORWARD, 0.0F, 0.0F);
+        assertTrue(ticks.subList(tpStart + 2, ticks.size()).stream().allMatch(t -> t.outcome() == MovementTracker.Outcome.EXPLAINED),
+                String.valueOf(ticks.subList(tpStart, ticks.size())));
+        assertEquals(List.of(), evidence);
+        tick(FORWARD, 0.0F, 0.0F, new Vec3d(0.0, 0.25, 0.0));
+        assertTrue(count(MovementTracker.Outcome.UNEXPLAINED) >= 1, String.valueOf(ticks.subList(tpStart, ticks.size())));
+    }
+
+    /**
+     * Data the teleport's first tick reads, before it: a shared flag a move reads (sprinting), no gravity, an item in
+     * use. The anchor does not take it on, and nothing is a finding.
+     */
+    @ParameterizedTest
+    @ValueSource(ints = {0, 5, 8})
+    void aTeleportWithOwnDataTheFirstTickReadsDoesNotAnchor(int index) throws Exception {
+        loseTrackingStanding();
+        ClientboundPacket.SetEntityData.Kind kind = index == 5 ? ClientboundPacket.SetEntityData.Kind.BOOLEAN : ClientboundPacket.SetEntityData.Kind.BYTE;
+        teleport(12.5, 64.0, 12.5, 0.0F, 0.0F, new ClientboundPacket.SetEntityData(SELF, List.of(entry(index, kind, index == 0 ? 1 << 3 : 1)), 0));
+        int tpStart = ticks.size();
+        tick(NONE, 0.0F, 0.0F, Vec3d.ZERO);
+        tick(NONE, 0.0F, 0.0F, Vec3d.ZERO);
+        List<MovementTracker.Tick> after = ticks.subList(tpStart, ticks.size());
+        assertTrue(after.stream().noneMatch(t -> "anchored: teleported".equals(t.reason())), String.valueOf(after));
+        assertEquals(List.of(), evidence);
+    }
+
+    /**
+     * A pose reaching the client after the teleport's first tick is the one its second, the landing, starts in (a
+     * sleeper's box is narrower): the anchor does not take it on, and nothing is a finding.
+     */
+    @Test
+    void aPoseBetweenTheTeleportsTwoTicksDoesNotAnchor() throws Exception {
+        loseTrackingStanding();
+        teleport(12.5, 64.0, 12.5, 0.0F, 0.0F);
+        int tpStart = ticks.size();
+        tick(NONE, 0.0F, 0.0F, Vec3d.ZERO);
+        out(new ClientboundPacket.SetEntityData(SELF, List.of(entry(6, ClientboundPacket.SetEntityData.Kind.POSE, 2)), 0));
+        sync();
+        tick(NONE, 0.0F, 0.0F, Vec3d.ZERO);
+        List<MovementTracker.Tick> after = ticks.subList(tpStart, ticks.size());
+        assertTrue(after.stream().noneMatch(t -> "anchored: teleported".equals(t.reason())), String.valueOf(after));
+        assertEquals(List.of(), evidence);
     }
 
     @Test

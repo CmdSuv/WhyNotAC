@@ -169,6 +169,15 @@ ilerletmek. Her adımı doğrula, commit'le, push'la, CI'ın yeşil kaldığın�
   koltuğun söylemediği yere taşır). İlk tik birebir eşleşmezse çapa atılmaz (yanlış aday bulgu üretmez).
   realclient-local 14226 → 14271, ci-397905e 14073 → 14156, boat-mount 14210 → 14254, tam parkur 20216 → 20261;
   diğerleri, UNEXPLAINED ve kanıtlar aynı.
+  Ardından bekleyen ışınlanma çapası, ilk tikinden önce gelen nötr öz güncellemelerle silinmez
+  (`MovementTracker.settledByFirstTick`): oyuncunun kendi `SetEntityData`'sı hareketin okuduğu paylaşılan bayrak
+  (indeks 0: eğilme, koşma, yüzme, süzülme), yerçekimsizlik (indeks 5) veya eşya kullanımı (indeks 8) taşımıyorsa poz
+  (indeks 6) ve geri kalanı Stage 1'in sıfır mesafeli ilk tikinde yakınsar (düşürülen girdiler protokol sözleşmesince
+  konumu/boyutu değiştirmez). Hareketin okumadığı etkinin `MobEffect`/`RemoveMobEffect`'i (`SelfState.readByMovement`
+  dışı) hiç silmez. İlk tikten sonra gelen poz (inişin kutusu) çapayı yine siler. Böylece 3 regresyon kaydındaki
+  `POSE=STANDING`'li ışınlanma ve yeniden doğuşun kendi verisi + ateş direnciyle gelen ışınlanma çapalanır.
+  realclient-local 14271 → 14290, ci-397905e 14156 → 14194, boat-mount 14254 → 14273; diğerleri, UNEXPLAINED ve
+  kanıtlar aynı. Yerçekimi şartının mutasyonu gözlenemez (yerçekimsiz durum zaten izlenmez): savunma derinliği.
 - **Dağıtım:** derlenmiş eklenti depoda `dist/WhyNotAC.jar`; her kod değişikliğinde yeniden derle
   (`./gradlew :whynotac-paper:jar`), kopyala, commit'le ve sahibe gönder.
 
