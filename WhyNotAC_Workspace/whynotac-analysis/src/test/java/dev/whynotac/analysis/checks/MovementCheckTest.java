@@ -2128,6 +2128,76 @@ class MovementCheckTest {
         assertTrue(evidence.getFirst().summary().startsWith("rode a pig as no vanilla client could"), evidence.getFirst().summary());
     }
 
+    /**
+     * A pig killed under its rider, as recorded: through its death (20 ticks) the rider sends its rotation alone, no
+     * {@code MoveVehicle} (not its to control any more), the first {@code withoutRotation} of them not even that; the
+     * server's sync to where it stands may come on the way ({@code sync}). Then Paper's dismount, keeping the passenger's
+     * motion, and the pig's removal. The first tick on foot comes back; null: none came on foot.
+     */
+    private List<MovementTracker.Tick> pigKilledUnderThePlayer(boolean sync, int withoutRotation) throws Colliders.Unknown {
+        ticks(5, NONE, 30.0F);
+        pigOnGround(6.5, 6.5, "minecraft:carrot_on_a_stick");
+        mountPig(6.5, 6.5);
+        for (int i = 0; i < 10; i++) {
+            pigRideTick(Vec3d.ZERO);
+        }
+        for (int i = 0; i < 20; i++) {
+            if (sync && i == 8) {
+                out(new ClientboundPacket.EntityPositionSync(PIG, new Vec3d(horse.x(), horse.y(), horse.z()), Vec3d.ZERO, horse.yRot(), 0.0F, true));
+                sync();
+            }
+            if (i >= withoutRotation) {
+                in(new ServerboundPacket.MovePlayer(Double.NaN, Double.NaN, Double.NaN, 30.0F, 0.0F, false, true, false, false));
+            }
+            in(new ServerboundPacket.ClientTickEnd());
+            now += SECOND / 20;
+        }
+        double x = horse.x();
+        double y = horse.y() + 0.26875;
+        double z = horse.z();
+        out(new ClientboundPacket.SetPassengers(PIG, new int[] {}));
+        int id = ++teleportId;
+        out(new ClientboundPacket.PlayerPosition(id, new Vec3d(x, y, z), Vec3d.ZERO, 0.0F, 0.0F, Set.of(RelativeFlag.Y_ROT, RelativeFlag.X_ROT,
+                RelativeFlag.DELTA_X, RelativeFlag.DELTA_Y, RelativeFlag.DELTA_Z, RelativeFlag.ROTATE_DELTA)));
+        out(new ClientboundPacket.RemoveEntities(new int[] {PIG}));
+        sync();
+        // the passenger's own tick (Entity.rideTick, LivingEntity.travelInAir): no keys, gravity, then 0.98F
+        player = new PlayerState(x, y, z, new Vec3d(0.0, (0.0 - 0.08) * 0.98F, 0.0), 30.0F, 0.0F, false, false, false, false, false, 0.0,
+                false, false, false, PlayerState.Pose.STANDING, NONE, 0, 0, 0, null, false, Vec3d.ZERO,
+                false, false, false, false, null, 0);
+        in(new ServerboundPacket.AcceptTeleportation(id));
+        in(new ServerboundPacket.MovePlayer(x, y, z, 30.0F, 0.0F, true, true, false, false));
+        int dismountIdx = ticks.size();
+        ticks(5, NONE, 30.0F);
+        return ticks.subList(dismountIdx, ticks.size());
+    }
+
+    @Test
+    void aDismountFromAPigKilledUnderThePlayerReanchorsAtOnce() throws Exception {
+        List<MovementTracker.Tick> post = pigKilledUnderThePlayer(false, 0);
+        assertEquals("anchored: dismounted", post.getFirst().reason(), String.valueOf(post));
+        assertTrue(post.subList(1, post.size()).stream().allMatch(t -> t.outcome() == MovementTracker.Outcome.EXPLAINED), String.valueOf(post));
+        assertEquals(List.of(), evidence);
+        tick(NONE, 30.0F, 0.0F, new Vec3d(0.0, 0.25, 0.0));
+        assertTrue(count(MovementTracker.Outcome.UNEXPLAINED) >= 1, String.valueOf(ticks));
+    }
+
+    @Test
+    void aSyncOfAPigKilledUnderThePlayerToWhereItStandsKeepsItsDismountAnchored() throws Exception {
+        List<MovementTracker.Tick> post = pigKilledUnderThePlayer(true, 0);
+        assertEquals("anchored: dismounted", post.getFirst().reason(), String.valueOf(post));
+        assertTrue(post.subList(1, post.size()).stream().allMatch(t -> t.outcome() == MovementTracker.Outcome.EXPLAINED), String.valueOf(post));
+        assertEquals(List.of(), evidence);
+    }
+
+    /** A first tick without the rider's rotation (LocalPlayer.tick sent nothing) may have moved the pig: not anchored on its seat. */
+    @Test
+    void aDismountFromAPigWhoseRiderSentNothingInATickIsNotAnchoredOnItsSeat() throws Exception {
+        List<MovementTracker.Tick> post = pigKilledUnderThePlayer(false, 1);
+        assertTrue(post.stream().noneMatch(t -> "anchored: dismounted".equals(t.reason())), String.valueOf(post));
+        assertEquals(List.of(), evidence);
+    }
+
     @Test
     void aStriderSteeredFromStoneOntoLavaByAVanillaClientIsExplained() throws Exception {
         lavaPool();

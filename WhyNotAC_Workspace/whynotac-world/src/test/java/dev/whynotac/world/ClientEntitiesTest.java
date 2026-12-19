@@ -572,6 +572,99 @@ class ClientEntitiesTest {
         assertNull(entities.exactPosition(6));
     }
 
+    /** A tick of the client's own player riding a vehicle: its rotation ({@code MovePlayer.Rot}), the vehicle's move if it controls it. */
+    private void rideTick(Vec3d vehicle) {
+        entities.onEvent(new TimelineEvent.Inbound(sequence++, sequence, 0,
+                new ServerboundPacket.MovePlayer(Double.NaN, Double.NaN, Double.NaN, 0.0F, 0.0F, false, true, false, false)));
+        if (vehicle != null) {
+            entities.onEvent(new TimelineEvent.Inbound(sequence++, sequence, 0, new ServerboundPacket.MoveVehicle(vehicle, 90.0F, 0.0F, true)));
+        }
+        tick();
+    }
+
+    /**
+     * A horse its player controlled (its moves each tick) and then does not (its rotation alone, a horse killed under it
+     * say): held where its last move left it, no interpolation running, until the client controls it again; its release
+     * then places it where its last move left it.
+     */
+    @Test
+    void aVehicleThePlayerNoLongerControlsIsHeldWhereItsLastMoveLeftIt() {
+        out(add(6, "minecraft:horse", 0.5, 64, 0.5));
+        out(new ClientboundPacket.SetPassengers(6, new int[] {SELF}));
+        sync();
+        for (int i = 0; i < 3; i++) {
+            rideTick(new Vec3d(0.75 + i, 64, 0.5));
+            assertNull(entities.exactPosition(6), "moved by the client");
+        }
+        for (int i = 0; i < 4; i++) {
+            rideTick(null);
+            assertEquals(new Vec3d(2.75, 64, 0.5), entities.exactPosition(6));
+        }
+        out(new ClientboundPacket.EntityPositionSync(6, new Vec3d(2.75, 64, 0.5), Vec3d.ZERO, 0.0F, 0.0F, true));
+        sync();
+        rideTick(null);
+        assertEquals(new Vec3d(2.75, 64, 0.5), entities.exactPosition(6), "taken or not, the sync leaves it there");
+        out(new ClientboundPacket.EntityPositionSync(6, new Vec3d(3.75, 64, 0.5), Vec3d.ZERO, 0.0F, 0.0F, true));
+        sync();
+        rideTick(null);
+        assertNull(entities.exactPosition(6), "only a client that does not control it takes it");
+        assertTrue(states(6).stream().anyMatch(st -> st.x() == 2.75) && states(6).stream().anyMatch(st -> st.x() > 2.75 && st.x() < 3.75),
+                String.valueOf(states(6)));
+        rideTick(new Vec3d(4.0, 64, 0.5));
+        assertTrue(states(6).stream().noneMatch(ClientEntities.PossibleState::positionKnown), "moved by the client again: " + states(6));
+        out(new ClientboundPacket.SetPassengers(6, new int[] {}));
+        sync();
+        assertEquals(new Vec3d(4.0, 64, 0.5), entities.exactPosition(6));
+    }
+
+    /** A horse the server moved while its player still controlled it: it may still interpolate to there after, so it is not held. */
+    @Test
+    void aVehicleTheServerMovedRightBeforeItsPlayerStoppedControllingItIsNotHeld() {
+        out(add(6, "minecraft:horse", 0.5, 64, 0.5));
+        out(new ClientboundPacket.SetPassengers(6, new int[] {SELF}));
+        sync();
+        rideTick(new Vec3d(0.75, 64, 0.5));
+        out(move(6, 0.5, 1.5)); // codec base 0.5: to 1.5, which a client not controlling it then interpolates to
+        sync();
+        rideTick(new Vec3d(1.0, 64, 0.5));
+        for (int i = 0; i < 5; i++) {
+            rideTick(null);
+            assertNull(entities.exactPosition(6), "tick " + i);
+        }
+    }
+
+    /** A tick the client's own player sent no rotation in (not loaded: LocalPlayer.tick sent nothing) may have moved the vehicle. */
+    @Test
+    void aVehicleIsNotHeldThroughATickItsPlayerSentNothingIn() {
+        out(add(6, "minecraft:horse", 0.5, 64, 0.5));
+        out(new ClientboundPacket.SetPassengers(6, new int[] {SELF}));
+        sync();
+        for (int i = 0; i < 3; i++) {
+            rideTick(new Vec3d(0.75 + i, 64, 0.5));
+        }
+        tick();
+        assertNull(entities.exactPosition(6));
+        for (int i = 0; i < 4; i++) {
+            rideTick(null);
+            assertNull(entities.exactPosition(6), "tick " + i);
+        }
+    }
+
+    /** The happy ghast's controller may change in its own tick (its still timeout): never held. */
+    @Test
+    void aHappyGhastIsNotHeld() {
+        out(add(6, "minecraft:happy_ghast", 0.5, 64, 0.5));
+        out(new ClientboundPacket.SetPassengers(6, new int[] {SELF}));
+        sync();
+        for (int i = 0; i < 3; i++) {
+            rideTick(new Vec3d(0.75 + i, 64, 0.5));
+        }
+        for (int i = 0; i < 4; i++) {
+            rideTick(null);
+            assertNull(entities.exactPosition(6), "tick " + i);
+        }
+    }
+
     @Test
     void lostEventsMakeEveryEntityUnknownUntilAddedAgain() {
         out(add(5, "minecraft:zombie", 0, 64, 0));

@@ -229,6 +229,22 @@ ilerletmek. Her adımı doğrula, commit'le, push'la, CI'ın yeşil kaldığın�
   `EngineTags`'e eklendi (farklı olabilirse hareket kontrolü iddia etmez; vanilya içeriği oyunun etiket dosyalarından
   test ediliyor). Fenerin destek vekili meşaleninkiyle aynı, yukarı ve aşağı kanıtlı koşula bağlandı (yaprak gibi tam
   çarpışmalı ama desteksiz bloklar dışarıda). Kanıtlar ve kapsam aynı.
+  Altında öldürülen binek (görev #12): oyuncu ilk yolcu kaldıkça kopya aracı "istemci sürüyor" sayıp kayıp tutuyordu.
+  Pig ölünce istemci `MoveVehicle` göndermeyi bırakır, iniş ışınlaması (hareketi koruyan) çapalanamaz, 21 tik izlenmezdi.
+  1.21.11 istemci bayt kodu: `LocalPlayer.tick` yolcuyken her tik `MovePlayer.Rot`, kök araç
+  `isLocalInstanceAuthoritative` ise (kontrol eden yolcu yerel oyuncu) ardından `MoveVehicle` gönderir. Yalnız Rot
+  gelip `MoveVehicle` gelmeyen tikte istemci aracı kontrol etmedi. Canlı aracın kontrolcüsünü belirleyen şey (yolcular,
+  eyer/ekipman, iki eldeki yığın) aracın ve yolcunun tiki içinde değişmez; happy ghast'inki (still timeout) değişebilir,
+  o hariç. Kontrol edilmeyen canlı yalnız enterpolasyonla hareket eder (`LivingEntity.aiStep`); enterpolasyon yalnız
+  pakette başlar ve kontrol edilen varlıkta iptal edilmez. Bu yüzden: önceki tikin `MoveVehicle`'ı varken, son paket
+  işleminden bu yana en az enterpolasyon adımı kadar tik geçtiyse araç o konuma yerleştirilir ve kontrol edilmediği
+  sürece sıradan varlık gibi izlenir. Kontrol dönerse yeniden kayıp olur. Bu sırada gelen `MoveEntity`/`EntityPositionSync`
+  iki aday açar (kontrol ediyorsa yalnız codec tabanı, etmiyorsa enterpolasyon). Takipçi oturma bölgesini tam konum
+  yerine adayların kutusundan alır. Gerçek istemci CI kaydında 5 pig ölümünün 2'si artık çapalanıyor
+  (21102→21144 EXPLAINED, 0 UNEXPLAINED). Kalan 3'ünde pig hareket halindeyken öldü; son `MoveEntity`'den sonra
+  enterpolasyonun bittiği kanıtlanamıyor (paket anındaki kontrol bilinmiyor), bilerek izlenmiyor. Ölüm tiklerinin kendisi
+  NO_CLAIM (istemci konum iddia etmiyor). Mutasyonlar (Rot şartı, enterpolasyon şartı, ghast istisnası, kontrol dönüşü,
+  dal, dinlenme istisnası) yakalandı. Kanıtlar ve dürüst kayıtlar aynı (AllChecks SAME).
 - **Dağıtım:** derlenmiş eklenti depoda `dist/WhyNotAC.jar`; her kod değişikliğinde yeniden derle
   (`./gradlew :whynotac-paper:jar`), kopyala, commit'le ve sahibe gönder.
 

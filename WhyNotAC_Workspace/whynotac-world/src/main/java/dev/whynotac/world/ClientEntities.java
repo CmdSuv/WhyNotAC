@@ -210,6 +210,12 @@ public final class ClientEntities {
     private ServerboundPacket.MoveVehicle vehicleSent;
     /** ... in the last tick that ended; null: none in it. */
     private ServerboundPacket.MoveVehicle vehicleSentAtTick;
+    /**
+     * In the tick going on, the client's own player sent a {@code MovePlayer} with a rotation and no position
+     * ({@code rotationSent}), one with a position ({@code positionSent}).
+     */
+    private boolean rotationSent;
+    private boolean positionSent;
     /** Client ticks ended ({@link #onTick}): an op applied now was processed before the next one. */
     private long ticksEnded;
     /**
@@ -400,8 +406,12 @@ public final class ClientEntities {
         switch (event) {
             case TimelineEvent.Outbound out -> onOutbound(out.sequence(), out.packet());
             case TimelineEvent.Inbound in when in.packet() instanceof ServerboundPacket.ClientTickEnd -> onTick();
-            case TimelineEvent.Inbound in when in.packet() instanceof ServerboundPacket.MovePlayer move && move.hasPosition() ->
-                    selfSent = new Vec3d(move.x(), move.y(), move.z());
+            case TimelineEvent.Inbound in when in.packet() instanceof ServerboundPacket.MovePlayer move && move.hasPosition() -> {
+                selfSent = new Vec3d(move.x(), move.y(), move.z());
+                positionSent = true;
+            }
+            case TimelineEvent.Inbound in when in.packet() instanceof ServerboundPacket.MovePlayer move && move.hasRotation() ->
+                    rotationSent = true;
             case TimelineEvent.Inbound in when in.packet() instanceof ServerboundPacket.MoveVehicle move -> vehicleSent = move;
             case TimelineEvent.Acknowledged ack -> onAcknowledged(ack.transactionId());
             case TimelineEvent.Gap gap -> lostEverything();
@@ -1101,6 +1111,8 @@ public final class ClientEntities {
         self.passengers.clear();
         vehicleSent = null; // the client's packets may be lost too
         vehicleSentAtTick = null;
+        rotationSent = false;
+        positionSent = false;
         complete = false;
         playerInfoComplete = false;
         gameModes.clear();
@@ -1154,11 +1166,12 @@ public final class ClientEntities {
      * its tick flags: the tick then steps it no more, and the flags come from its chunk's answer ({@link #materialize}). The
      * others: a living entity at an exact position, on no vehicle, not interpolating, not turning its head, no horse, no
      * animation, its scale settled, inside one chunk. Absent and lost ones, a living one whose position is lost and players
-     * (who always tick) change not even their flags. True if it rests (it left {@link #ticking}).
+     * (who always tick) change not even their flags. Not a vehicle whose first passenger is the client's own player: each
+     * tick decides whether the client controlled it ({@link #uncontrolled}). True if it rests (it left {@link #ticking}).
      */
     private boolean rest(Track track) {
         State s = track.only;
-        if (s == null) {
+        if (s == null || s.selfControls) {
             return false;
         }
         RestGroup group;
@@ -1316,7 +1329,7 @@ public final class ClientEntities {
             State only = track.only;
             if (only != null && only.applied == applicable) {
                 // The common case: nothing of this entity is in doubt.
-                if (only.present && !only.lostAll && (!only.lostPosition || !only.kind.living())) {
+                if (only.present && !only.lostAll && (!only.lostPosition || !only.kind.living() || only.selfControls)) {
                     scratch.clear();
                     tick(only, lower(track, only.applied), upper(track, only.applied, end), scratch);
                     if (scratch.size() != 1 || scratch.getFirst() != only) {
@@ -1343,6 +1356,8 @@ public final class ClientEntities {
         selfSentAtTick = selfSent;
         vehicleSentAtTick = vehicleSent;
         vehicleSent = null;
+        rotationSent = false;
+        positionSent = false;
         ticksEnded++;
         report();
     }
@@ -1401,6 +1416,18 @@ public final class ClientEntities {
             // handleMoveEntity and handleEntityPositionSync only set its position codec's base (isLocalInstanceAuthoritative,
             // 1.21.11 client bytecode); handleTeleportEntity moves it all the same
             s.controlledFrom = ticksEnded;
+            if (s.present && !s.lostAll && !s.lostPosition) {
+                // followed while the client does not control it (uncontrolled): whether it does as it handles this one is not known
+                if (op instanceof Op.Move || op instanceof Op.Sync) {
+                    // controlling it, handleMoveEntity and handleEntityPositionSync set only its position codec's base
+                    // (1.21.11 client bytecode): it stays as it is; else they move it as for any other entity, below
+                    out.add(s.copy());
+                    branches++;
+                } else {
+                    s.lostPosition = true;
+                    s.rideLost = true;
+                }
+            }
         }
         switch (op) {
             case Op.Add add -> {
@@ -1871,7 +1898,23 @@ public final class ClientEntities {
             out.add(s);
             return;
         }
+        if (s.selfControls && !s.lostPosition && s.vehicle == NONE && !uncontrolled(s)) {
+            s.lostPosition = true; // the client may have controlled it in this tick
+            s.rideLost = true;
+        }
         if (s.lostPosition) {
+            if (s.rideLost && s.selfControls && s.vehicle == NONE && vehicleSentAtTick != null && uncontrolled(s)
+                    && ticksEnded - s.controlledFrom >= Math.max(1, s.kind.interpolationSteps())) {
+                // Controlled through the last tick (it sent where the vehicle then was, as Op.Release reads it), not in
+                // this one, where it did not travel. Nor did it interpolate: one starts only in a packet
+                // (moveOrInterpolateTo), and each since its ride (each that may move it: controlledFrom) has run its
+                // steps out by the tick before. So it is still there; from here on the replica follows it as any
+                // entity the client does not control, for as long as it does not.
+                ServerboundPacket.MoveVehicle sent = vehicleSentAtTick;
+                placed(s, sent.position(), 0.0, sent.yaw(), sent.pitch(), true, lower);
+                out.add(s);
+                return;
+            }
             if (FIREWORK_ROCKET.equals(s.type) && s.attached == selfId && selfId != NONE) {
                 // FireworkRocketEntity.tick places it at the player it is attached to (boosting a glide): it stays where the
                 // player is, so it ticks where the player's chunk does, which rocketsBoosting decides
@@ -1935,6 +1978,23 @@ public final class ClientEntities {
      */
     private boolean carriedThrough(State s) {
         return s.selfControls && s.vehicle == NONE && vehicleSent != null && vehicleSent.position().y() >= s.minY - 64;
+    }
+
+    /**
+     * Whether the client certainly did not control {@code s}, a living root vehicle whose first passenger is its own player
+     * ({@link State#selfControls}), in its tick now ending: there the vehicle moved only by interpolation, as any living
+     * entity the client does not control ({@link ClientMotion}). In 1.21.11 (client bytecode): {@code LocalPlayer.tick}
+     * sends, for a passenger, its rotation ({@code MovePlayer.Rot}) and then, only where the root vehicle
+     * {@code isLocalInstanceAuthoritative} (its controlling passenger is the client's own player), a {@code MoveVehicle};
+     * sending the rotation and no position and no {@code MoveVehicle} (a pig killed under it, its carrot on a stick put
+     * away), it did not control the vehicle then. Nor before, in the vehicle's own tick: what decides its controller
+     * ({@code getControllingPassenger}: a horse's, a camel's or a nautilus's saddled first passenger, a pig's or a
+     * strider's holding its item on a stick in either hand) neither tick changes. The happy ghast's (its still timeout,
+     * changed in its tick) may change: none.
+     */
+    private boolean uncontrolled(State s) {
+        return s.kind.living() && !ClientMotion.LIVING.contains(s.type) && !HAPPY_GHAST.equals(s.type) && vehicleSent == null
+                && rotationSent && !positionSent;
     }
 
     private void tickNow(State s, long lower, List<State> out) {

@@ -27,6 +27,7 @@ import dev.whynotac.world.ItemPrototypes;
 import dev.whynotac.world.Shape;
 import java.util.ArrayDeque;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
@@ -332,7 +333,7 @@ public final class MovementTracker {
      */
     private List<Vec3d> seatMotion;
     private long seatMotionTick = Long.MIN_VALUE;
-    /** The root vehicle's position the client sent ({@code MoveVehicle}) in its last ticks: [tick, x, y, z], newest first. */
+    /** Where the root vehicle was at the end of its last ticks ({@link #seatBox}): [tick, minX, minY, minZ, maxX, maxY, maxZ], newest first. */
     private final java.util.ArrayDeque<double[]> vehicleMoves = new java.util.ArrayDeque<>();
     /**
      * {@link #seatMotion} as it was when the dismount teleport came, and the tick it is for: null when a packet the client
@@ -1042,15 +1043,12 @@ public final class MovementTracker {
         boolean sprintBefore = sentBefore.sprinting(); // and its sprint (sendIsSprintingIfNeeded: what it is after each tick on foot)
         observeBase(in); // the anchor below starts from what the client sent in this very tick
         Tick riding = rideTick(number, end, in, w, world, entities, keysBefore, sprintBefore);
-        seatMotion = seatMotion(number, in, w, riding, world, entities);
-        seatMotionTick = number;
-        vehicleMoves.addFirst(in.vehicleMoves.size() == 1
-                ? new double[] {number, in.vehicleMoves.getFirst().position().x(), in.vehicleMoves.getFirst().position().y(),
-                        in.vehicleMoves.getFirst().position().z()}
-                : new double[] {number, Double.NaN, Double.NaN, Double.NaN});
+        vehicleMoves.addFirst(seatBox(number, in, entities));
         while (vehicleMoves.size() > 3) {
             vehicleMoves.removeLast();
         }
+        seatMotion = seatMotion(number, in, w, riding, world, entities);
+        seatMotionTick = number;
         Tick result;
         if (hypotheses != null) {
             clearTeleportAnchor();
@@ -3586,20 +3584,59 @@ public final class MovementTracker {
     }
 
     /**
+     * Where the vehicle the player rides was at the end of tick {@code number}, as {@code {number, minX, minY, minZ, maxX,
+     * maxY, maxZ}} (NaN: not known): the root vehicle's position the client sent ({@code MoveVehicle}: it moves the vehicle
+     * itself), or, in a tick it certainly rode one vehicle and sent its passenger's rotation and no {@code MoveVehicle}
+     * ({@code LocalPlayer.tick} sends one for a root vehicle {@code isLocalInstanceAuthoritative}: this one it does not
+     * move, a pig killed under it say), where the replica certainly has that vehicle, every candidate's box.
+     */
+    private double[] seatBox(long number, TickInput in, ClientEntities entities) {
+        if (in.vehicleMoves.size() == 1) {
+            Vec3d p = in.vehicleMoves.getFirst().position();
+            return new double[] {number, p.x(), p.y(), p.z(), p.x(), p.y(), p.z()};
+        }
+        double[] box = {number, Double.POSITIVE_INFINITY, Double.POSITIVE_INFINITY, Double.POSITIVE_INFINITY,
+                Double.NEGATIVE_INFINITY, Double.NEGATIVE_INFINITY, Double.NEGATIVE_INFINITY};
+        boolean[] known = {false};
+        if (in.vehicleMoves.isEmpty() && in.moves == 1 && in.move != null && !in.move.hasPosition() && tickCertainlyRiding
+                && clientVehicles != null && clientVehicles.size() == 1) {
+            known[0] = true;
+            entities.forEachPossibleState(clientVehicles.iterator().next(), s -> {
+                if (!s.present() || !s.known() || !s.positionKnown() || !Double.isFinite(s.positionRadius())) {
+                    known[0] = false;
+                    return;
+                }
+                double r = s.positionRadius();
+                box[1] = Math.min(box[1], s.x() - r);
+                box[2] = Math.min(box[2], s.y() - r);
+                box[3] = Math.min(box[3], s.z() - r);
+                box[4] = Math.max(box[4], s.x() + r);
+                box[5] = Math.max(box[5], s.y() + r);
+                box[6] = Math.max(box[6], s.z() + r);
+            });
+        }
+        if (!known[0] || !Double.isFinite(box[1] + box[2] + box[3] + box[4] + box[5] + box[6])) {
+            Arrays.fill(box, 1, 7, Double.NaN);
+        }
+        return box;
+    }
+
+    /**
      * {@link #seatMotion} for tick {@code number}, from what the client sent in it as a passenger: null unless the client
      * certainly rode one vehicle all the tick, with the packets it processed known, and the player's own tick in it moved as
      * {@link OnFoot#seatMotion} says. That needs, decompiled 1.21.11: its {@code MovePlayer.Rot} (sent after the player's
      * tick, {@code LocalPlayer.tick}) reporting no collision and no ground; a player in scope but for the vehicle, neither
      * levitating, gliding nor spinning; a root vehicle whose position it sent in this tick and the two before
      * ({@code MoveVehicle}: the seat this tick started from is the one {@code positionRider} set after the last, and the
-     * tick before decides a stuck speed), around which no block and no entity acts on a passenger
-     * ({@link OnFoot#cleanSeatSpace}; water only under a boat the boat model followed and found not under water) and no
-     * piston or shulker may move it. Both sprint states are tried: the sprint the client sends follows its tick.
+     * tick before decides a stuck speed), or a vehicle it does not move, where the replica certainly has it in all three
+     * ({@link #seatBox}; the passenger's own tick is the same: {@code Entity.rideTick}), around which no block
+     * and no entity acts on a passenger ({@link OnFoot#cleanSeatSpace}; water only under a boat the boat model followed and
+     * found not under water) and no piston or shulker may move it. Both sprint states are tried: the sprint the client sends follows its tick.
      */
     private List<Vec3d> seatMotion(long number, TickInput in, long[] w, Tick riding, ClientWorld world, ClientEntities entities) {
         if (!tickCertainlyRiding || w[0] != w[1] || !base.ticking() || sentUnsure || clientVehicles == null || clientVehicles.size() != 1
                 || baseMayGlide || lastGlideStart != Long.MIN_VALUE && lastBaseFlags < lastGlideStart || spinMayRun > 0 || base.spinAttack()
-                || in.moves != 1 || in.vehicleMoves.size() != 1 || vehicleMoves.size() < 2) {
+                || in.moves != 1 || in.vehicleMoves.size() > 1 || vehicleMoves.size() < 3) {
             return null;
         }
         ServerboundPacket.MovePlayer rot = in.move;
@@ -3612,18 +3649,20 @@ public final class MovementTracker {
                 || self.effects().levitation() > 0) {
             return null;
         }
-        double[] last = vehicleMoves.getFirst(); // the tick before: the seat this tick started from
-        double[] before = List.copyOf(vehicleMoves).get(1);
-        if (last[0] != number - 1 || before[0] != number - 2 || Double.isNaN(last[1]) || Double.isNaN(before[1])) {
+        List<double[]> seats = List.copyOf(vehicleMoves);
+        double[] at = seats.get(0); // this tick's
+        double[] last = seats.get(1); // the tick before: the seat this tick started from
+        double[] before = seats.get(2);
+        if (at[0] != number || last[0] != number - 1 || before[0] != number - 2 || Double.isNaN(at[1]) || Double.isNaN(last[1])
+                || Double.isNaN(before[1])) {
             return null;
         }
-        Vec3d now = in.vehicleMoves.getFirst().position();
-        double minX = Math.min(now.x(), Math.min(last[1], before[1])) - SEAT_REACH;
-        double minY = Math.min(now.y(), Math.min(last[2], before[2])) - SEAT_BELOW;
-        double minZ = Math.min(now.z(), Math.min(last[3], before[3])) - SEAT_REACH;
-        double maxX = Math.max(now.x(), Math.max(last[1], before[1])) + SEAT_REACH;
-        double maxY = Math.max(now.y(), Math.max(last[2], before[2])) + SEAT_ABOVE;
-        double maxZ = Math.max(now.z(), Math.max(last[3], before[3])) + SEAT_REACH;
+        double minX = Math.min(at[1], Math.min(last[1], before[1])) - SEAT_REACH;
+        double minY = Math.min(at[2], Math.min(last[2], before[2])) - SEAT_BELOW;
+        double minZ = Math.min(at[3], Math.min(last[3], before[3])) - SEAT_REACH;
+        double maxX = Math.max(at[4], Math.max(last[4], before[4])) + SEAT_REACH;
+        double maxY = Math.max(at[5], Math.max(last[5], before[5])) + SEAT_ABOVE;
+        double maxZ = Math.max(at[6], Math.max(last[6], before[6])) + SEAT_REACH;
         if (!Double.isFinite(minX + minY + minZ + maxX + maxY + maxZ)) {
             return null;
         }
