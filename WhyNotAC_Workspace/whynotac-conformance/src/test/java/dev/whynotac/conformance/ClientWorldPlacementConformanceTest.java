@@ -792,4 +792,135 @@ class ClientWorldPlacementConformanceTest {
         }
         assertEquals(510, checked);
     }
+
+    /**
+     * {@link ClientWorld#torchPlacementPlan}: wherever it resolves a torch, {@code StandingAndWallBlockItem.getPlacementState}
+     * gives that very state at that position for every order the player's look may put the directions in (any permutation,
+     * a superset of {@code Direction.orderedByNearest}, with {@code BlockPlaceContext}'s clicked-face-opposite-first rule).
+     * Paper's getPlacementState ends in a BlockCanBuildEvent, so the vanilla method is run here as the client's bytecode
+     * has it, over the game's own blocks: the wall block's state for placement, then the looking directions but the
+     * attachment's opposite, each the standing block's state for placement (the attachment) or that wall state, the first
+     * one {@code canPlace} (canSurvive), if {@code isUnobstructed} with an empty collision context.
+     */
+    @Test
+    void torchesMatchNmsInEveryLookOrder() throws ReflectiveOperationException {
+        Class<?> standingAndWall = net.minecraft.world.item.StandingAndWallBlockItem.class;
+        Field wallField = standingAndWall.getDeclaredField("wallBlock");
+        Field attachmentField = standingAndWall.getDeclaredField("attachmentDirection");
+        Method canPlace = standingAndWall.getDeclaredMethod("canPlace", LevelReader.class, BlockState.class, BlockPos.class);
+        wallField.setAccessible(true);
+        attachmentField.setAccessible(true);
+        canPlace.setAccessible(true);
+        String[][] torches = {{"minecraft:torch", "minecraft:wall_torch"}, {"minecraft:soul_torch", "minecraft:soul_wall_torch"},
+                {"minecraft:copper_torch", "minecraft:copper_wall_torch"}};
+        String[] clickedKeys = {"minecraft:stone", "minecraft:glass", "minecraft:oak_leaves", "minecraft:stone_stairs", "minecraft:oak_fence",
+                "minecraft:glass_pane", "minecraft:hopper", "minecraft:soul_sand", "minecraft:dirt_path", "minecraft:farmland", "minecraft:scaffolding",
+                "minecraft:barrier", "minecraft:ice", "minecraft:oak_log", "minecraft:crafting_table", "minecraft:piston", "minecraft:observer",
+                "minecraft:mud", "minecraft:honey_block", "minecraft:oak_trapdoor", "minecraft:cobblestone_wall", "minecraft:redstone_block",
+                "minecraft:dirt", "minecraft:grass_block", "minecraft:cauldron", "minecraft:bedrock", "minecraft:lectern", "minecraft:cobweb"};
+        List<Integer> clickedPool = new ArrayList<>();
+        for (String key : clickedKeys) {
+            clickedPool.add(STATES.firstStateOf(key));
+        }
+        clickedPool.add(STATES.stateOf("minecraft:stone_slab", "type=bottom,waterlogged=false"));
+        clickedPool.add(STATES.stateOf("minecraft:stone_slab", "type=top,waterlogged=false"));
+        clickedPool.add(STATES.stateOf("minecraft:stone_slab", "type=double,waterlogged=false"));
+        clickedPool.add(STATES.stateOf("minecraft:snow", "layers=1"));
+        clickedPool.add(STATES.stateOf("minecraft:snow", "layers=8"));
+        for (int state : clickedPool) {
+            assertTrue(state >= 0);
+        }
+        int torchState = STATES.onlyStateOf("minecraft:torch");
+        int fence = STATES.firstStateOf("minecraft:oak_fence");
+        int[] besidePool = {AIR, AIR, AIR, STONE, STONE, torchState, fence};
+        int grass = STATES.firstStateOf("minecraft:short_grass");
+        BlockFace[] faces = BlockFace.values();
+        SplittableRandom rng = new SplittableRandom(20261219L);
+        int resolved = 0;
+        int standing = 0;
+        for (int trial = 0; trial < 3000; trial++) {
+            WorldHarness h = new WorldHarness();
+            int cx = 5, cy = 64, cz = 5;
+            int clicked = trial < 600 ? STONE : clickedPool.get(rng.nextInt(clickedPool.size()));
+            BlockFace face = faces[trial % faces.length];
+            int tx = cx + face.stepX(), ty = cy + face.stepY(), tz = cz + face.stepZ();
+            int roll = rng.nextInt(10);
+            int target = roll == 0 ? WATER : roll == 1 ? grass : AIR;
+            h.set(cx, cy, cz, clicked);
+            h.set(tx, ty, tz, target);
+            boolean quiet = true;
+            for (Direction d : Direction.values()) {
+                int nx = tx + d.getStepX(), ny = ty + d.getStepY(), nz = tz + d.getStepZ();
+                if (nx == cx && ny == cy && nz == cz) {
+                    continue;
+                }
+                int beside = trial < 600 && trial % 2 == 0 ? AIR : besidePool[rng.nextInt(besidePool.length)];
+                quiet &= beside == AIR || beside == STONE;
+                h.set(nx, ny, nz, beside);
+            }
+            h.sync();
+            String[] torch = torches[trial % torches.length];
+            Vec3d hitAt = new Vec3d(cx + 0.5 + 0.5 * face.stepX(), cy + 0.5 + 0.5 * face.stepY(), cz + 0.5 + 0.5 * face.stepZ());
+            int useSeq = h.sendUse(cx, cy, cz, face, hitAt);
+            ClientWorld.PlacementPlan plan = h.world.torchPlacementPlan(useSeq, torch[0], torch[1]);
+            if (clicked == STONE && face != BlockFace.DOWN && target == AIR && quiet) {
+                assertNotNull(plan, "stone face=" + face + " trial=" + trial);
+            }
+            if (plan == null) {
+                continue;
+            }
+            resolved++;
+            standing += face == BlockFace.UP ? 1 : 0;
+            assertEquals(new BlockPosition(tx, ty, tz), plan.primary().position(), "trial=" + trial);
+            net.minecraft.world.item.Item item = BuiltInRegistries.ITEM.getValue(Identifier.parse(torch[0]));
+            BlockHitResult hit = new BlockHitResult(new Vec3(hitAt.x(), hitAt.y(), hitAt.z()), toNmsFace(face), new BlockPos(cx, cy, cz), false);
+            for (int look = 0; look < 24; look++) {
+                Direction[] order = Direction.values().clone();
+                for (int i = order.length - 1; i > 0; i--) {
+                    int j = rng.nextInt(i + 1);
+                    Direction t = order[i];
+                    order[i] = order[j];
+                    order[j] = t;
+                }
+                BlockPlaceContext ctx = new BlockPlaceContext(h.nms.nmsLevel, null, InteractionHand.MAIN_HAND, new ItemStack(item), hit) {
+                    @Override
+                    public Direction[] getNearestLookingDirections() {
+                        Direction[] ds = order.clone();
+                        if (replacingClickedOnBlock()) {
+                            return ds;
+                        }
+                        Direction first = getClickedFace().getOpposite();
+                        int i = 0;
+                        while (ds[i] != first) {
+                            i++;
+                        }
+                        System.arraycopy(ds, 0, ds, 1, i);
+                        ds[0] = first;
+                        return ds;
+                    }
+                };
+                assertTrue(!ctx.replacingClickedOnBlock() && ctx.canPlace(), "trial=" + trial);
+                assertEquals(new BlockPos(tx, ty, tz), ctx.getClickedPos(), "trial=" + trial);
+                Direction attachment = (Direction) attachmentField.get(item);
+                BlockState wallState = ((Block) wallField.get(item)).getStateForPlacement(ctx);
+                BlockState expected = null;
+                for (Direction d : ctx.getNearestLookingDirections()) {
+                    if (d != attachment.getOpposite()) {
+                        BlockState candidate = d == attachment ? ((net.minecraft.world.item.BlockItem) item).getBlock().getStateForPlacement(ctx) : wallState;
+                        if (candidate != null && (boolean) canPlace.invoke(item, ctx.getLevel(), candidate, ctx.getClickedPos())) {
+                            expected = candidate;
+                            break;
+                        }
+                    }
+                }
+                if (expected != null && !ctx.getLevel().isUnobstructed(expected, ctx.getClickedPos(),
+                        net.minecraft.world.phys.shapes.CollisionContext.empty())) {
+                    expected = null;
+                }
+                assertNotNull(expected, "trial=" + trial + " clicked=" + STATES.block(clicked) + " face=" + face);
+                assertEquals(Block.getId(expected), plan.primary().state(), "trial=" + trial + " clicked=" + STATES.block(clicked) + " face=" + face);
+            }
+        }
+        assertTrue(resolved >= 250 && standing >= 40, "resolved=" + resolved + " standing=" + standing);
+    }
 }

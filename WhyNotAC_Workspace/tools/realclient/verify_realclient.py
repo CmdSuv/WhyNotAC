@@ -272,6 +272,10 @@ def main():
     # The tower: stone placed on the top of the block below while jumping with the use button held.
     tower = [p for p in inbound if p["type"] == "UseItemOn" and p["face"] == "UP" and p["position"]["x"] == 46 and p["position"]["z"] == 32]
     check(len(tower) >= 3, f"the use button held while jumping placed stone under the player again and again ({len(tower)} placements)")
+    # Torches: a wall torch on the wall's west face (x 38, z 23), a standing torch on its top (z 21).
+    torches = [(p["face"], p["position"]["y"], p["position"]["z"]) for p in inbound if p["type"] == "UseItemOn" and p["position"]["x"] == 38
+               and p["position"]["z"] in (21, 23)]
+    check(("WEST", -60, 23) in torches and ("UP", -60, 21) in torches, f"a torch was used on the wall's west face and on its top: {torches}")
     # Sneak bridging: stone placed on the north face of the platform's edge, then of each block placed so, walking back.
     bridge = [p for p in inbound if p["type"] == "UseItemOn" and p["face"] == "NORTH" and p["position"]["x"] == 51
               and p["position"]["y"] == -57 and p["position"]["z"] <= 38]

@@ -129,6 +129,31 @@ class ItemPrototypesDataTest {
     }
 
     /**
+     * {@code standing>wall} for a torch: a StandingAndWallBlockItem attached downwards whose blocks are a TorchBlock and
+     * a WallTorchBlock exactly (StandingAndWallBlockItem.getPlacementState tries the looking directions, the clicked
+     * face's opposite first: a TorchBlock's default state where it is down, the WallTorchBlock's state for placement on a
+     * side, each where it survives; BaseTorchBlock.canSurvive: Block.canSupportCenter below, up; WallTorchBlock.canSurvive:
+     * the face of the block behind sturdy), not consumable and without use_cooldown (as {@link #places}); "-" otherwise.
+     */
+    private static String torch(Item item) throws ReflectiveOperationException {
+        if (item.getClass() != net.minecraft.world.item.StandingAndWallBlockItem.class || item.components().has(DataComponents.CONSUMABLE)
+                || item.components().has(DataComponents.USE_COOLDOWN) || item.components().has(DataComponents.BLOCK_STATE)) {
+            return "-";
+        }
+        java.lang.reflect.Field wallField = net.minecraft.world.item.StandingAndWallBlockItem.class.getDeclaredField("wallBlock");
+        java.lang.reflect.Field attachmentField = net.minecraft.world.item.StandingAndWallBlockItem.class.getDeclaredField("attachmentDirection");
+        wallField.setAccessible(true);
+        attachmentField.setAccessible(true);
+        net.minecraft.world.level.block.Block standing = ((net.minecraft.world.item.BlockItem) item).getBlock();
+        net.minecraft.world.level.block.Block wall = (net.minecraft.world.level.block.Block) wallField.get(item);
+        if (standing.getClass() != net.minecraft.world.level.block.TorchBlock.class || wall.getClass() != net.minecraft.world.level.block.WallTorchBlock.class
+                || attachmentField.get(item) != net.minecraft.core.Direction.DOWN) {
+            return "-";
+        }
+        return BuiltInRegistries.BLOCK.getKey(standing) + ">" + BuiltInRegistries.BLOCK.getKey(wall);
+    }
+
+    /**
      * The block a use on a block places, where that is all BlockItem.useOn may do: the class is BlockItem itself (its
      * subclasses move the placement, place more blocks or another state), the item is not consumable (BlockItem.useOn
      * then eats it when nothing was placed) and has no use cooldown of its own.
@@ -161,7 +186,7 @@ class ItemPrototypesDataTest {
     }
 
     @Test
-    void theShippedPrototypesAreTheGamesOwn() throws IOException {
+    void theShippedPrototypesAreTheGamesOwn() throws IOException, ReflectiveOperationException {
         List<String> lines = new ArrayList<>();
         for (Item item : BuiltInRegistries.ITEM) {
             AttackRange r = item.components().get(DataComponents.ATTACK_RANGE);
@@ -185,7 +210,8 @@ class ItemPrototypesDataTest {
                     net.minecraft.world.item.component.UseEffects.DEFAULT);
             String useEffects = (use.canSprint() ? "sprint" : "slow") + ":" + use.speedMultiplier();
             lines.add(BuiltInRegistries.ITEM.getKey(item) + "\t" + range + "\t" + into + "\t" + swap + "\t" + piercing + "\t" + stable + "\t" + useEffects
-                    + "\t" + useKind(item) + "\t" + tool(item.components().get(DataComponents.TOOL)) + "\t" + places(item) + "\t" + useOn(item));
+                    + "\t" + useKind(item) + "\t" + tool(item.components().get(DataComponents.TOOL)) + "\t" + places(item) + "\t" + useOn(item)
+                    + "\t" + torch(item));
         }
         lines.sort(null);
         String table = String.join("\n", lines) + "\n";

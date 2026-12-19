@@ -1441,6 +1441,58 @@ class MovementCheckTest {
     }
 
     @Test
+    void torchesOnTheSideAndOnTopOfABlockRemainExplained() throws Exception {
+        // StandingAndWallBlockItem: the clicked face's opposite is the first looking direction, so a sturdy side takes a
+        // wall torch facing that side and a top supporting its centre a standing torch, whatever the look
+        int wallWest = STATES.stateOf("minecraft:wall_torch", "facing=west");
+        int standing = STATES.onlyStateOf("minecraft:torch");
+        holdItem("minecraft:torch", 64);
+        place(2, 64, 0, STONE);
+        ticks(3, NONE, -90.0F, 0.0F);
+        int before = ticks.size();
+        keybinds.add(new ServerboundPacket.UseItemOn(Hand.MAIN_HAND, new BlockPosition(2, 64, 0),
+                BlockFace.WEST, new Vec3d(2.0, 64.25, 0.5), false, false, ++blockSequence));
+        keybinds.add(new ServerboundPacket.Swing(Hand.MAIN_HAND));
+        placed.put(List.of(1, 64, 0), wallWest);
+        int seqPlaced = blockSequence;
+        tick(FORWARD, -90.0F, 0.0F, Vec3d.ZERO);
+        out(new ClientboundPacket.BlockUpdate(new BlockPosition(1, 64, 0), wallWest));
+        out(new ClientboundPacket.BlockChangedAck(seqPlaced));
+        sync();
+        ticks(4, FORWARD, -90.0F, 0.0F);
+        keybinds.add(new ServerboundPacket.UseItemOn(Hand.MAIN_HAND, new BlockPosition(2, 64, 0),
+                BlockFace.UP, new Vec3d(2.5, 65.0, 0.5), false, false, ++blockSequence));
+        keybinds.add(new ServerboundPacket.Swing(Hand.MAIN_HAND));
+        placed.put(List.of(2, 65, 0), standing);
+        seqPlaced = blockSequence;
+        tick(NONE, -90.0F, 0.0F, Vec3d.ZERO);
+        out(new ClientboundPacket.BlockUpdate(new BlockPosition(2, 65, 0), standing));
+        out(new ClientboundPacket.BlockChangedAck(seqPlaced));
+        sync();
+        ticks(4, NONE, -90.0F, 0.0F);
+        List<MovementTracker.Tick> segment = ticks.subList(before, ticks.size());
+        assertTrue(segment.stream().allMatch(t -> t.outcome() == MovementTracker.Outcome.EXPLAINED), String.valueOf(segment));
+        assertEquals(List.of(), evidence);
+    }
+
+    @Test
+    void aTorchUnderABlockEndsTheClaim() throws Exception {
+        // on the bottom face the first looking direction is up, which a torch skips: the look decides, so nothing is resolved
+        holdItem("minecraft:torch", 64);
+        place(2, 66, 0, STONE);
+        ticks(3, NONE, -90.0F, 0.0F);
+        int before = ticks.size();
+        keybinds.add(new ServerboundPacket.UseItemOn(Hand.MAIN_HAND, new BlockPosition(2, 66, 0),
+                BlockFace.DOWN, new Vec3d(2.5, 66.0, 0.5), false, false, ++blockSequence));
+        keybinds.add(new ServerboundPacket.Swing(Hand.MAIN_HAND));
+        tick(NONE, -90.0F, 0.0F, Vec3d.ZERO);
+        assertTrue(ticks.get(before).outcome() != MovementTracker.Outcome.EXPLAINED
+                && "item use on a block: the blocks or item state do not decide placement".equals(ticks.get(before).reason()),
+                String.valueOf(ticks.subList(before, ticks.size())));
+        assertEquals(0, count(MovementTracker.Outcome.UNEXPLAINED), String.valueOf(ticks));
+    }
+
+    @Test
     void aBlockItemWithABlockStateOfItsOwnEndsTheClaimAtItsPlacement() throws Exception {
         // BlockItem.place sets the stack's block_state properties on what it placed: a slab item may place a double slab,
         // a full block, where the model would put a bottom slab

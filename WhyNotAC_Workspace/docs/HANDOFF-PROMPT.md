@@ -212,6 +212,17 @@ ilerletmek. Her adımı doğrula, commit'le, push'la, CI'ın yeşil kaldığın�
   istemcide de `setBlock`); örn. `{type:"double"}` taşıyan basamak eşyası tam blok koyar, model yarım basamak sanardı
   (oyuncu üstüne çıkınca yanlış bulgu). Artık böyle bir yığının yerleştirmesi çözülmez (iddia düşer). Kayıtlarda yok:
   kanıtlar aynı.
+  Meşale yerleştirme (torch, soul_torch, copper_torch) artık çözülüyor. 1.21.11 istemci bayt kodu:
+  `StandingAndWallBlockItem.getPlacementState` bakış yönlerini dener, `BlockPlaceContext.getNearestLookingDirections`
+  tıklanan yüzün tersini başa alır. Üst yüzde bu aşağıdır: dikey meşale, tıklanan blok merkez desteği veriyorsa kalır
+  (`Block.canSupportCenter` yukarı, etiket okumaz). Yan yüzde `WallTorchBlock` ilk yatay yönü alır: tıklanan yüze bakan
+  duvar meşalesi, o yüz sağlamsa kalır. Alt yüz ve kalmayan durumlarda bakış karar verir: çözülmez. Veri testi meşaleleri
+  sınıfıyla seçer (yeni TSV sütunu `torch>wall`). `BlockStatesDataTest` tüm kayıt defterinde "tam, sabit şekilli, dört
+  yanı sağlam blok üstte merkez desteği verir"i kanıtlar (yaprak tam çarpışmalı ama desteksiz). Uyumluluk testi 3000
+  rastgele durumda (~280 çözülen) her bakış sırasında vanilya döngüsüyle birebir eşleşir; Paper bu metodun sonuna
+  `BlockCanBuildEvent` ekler, test vanilya döngüsünü oyunun kendi blok metotlarıyla kurar. Mutasyonlar (sabit yön,
+  sağlamlık yok, destek yok, bağlantı yok) yakalandı. Gerçek istemci kursuna meşale aşaması eklendi (taş duvar, x 38).
+  Kayıtlarda meşale yerleştirmesi yok: kanıtlar ve kapsam aynı.
 - **Dağıtım:** derlenmiş eklenti depoda `dist/WhyNotAC.jar`; her kod değişikliğinde yeniden derle
   (`./gradlew :whynotac-paper:jar`), kopyala, commit'le ve sahibe gönder.
 

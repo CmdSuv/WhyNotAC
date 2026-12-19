@@ -1476,6 +1476,80 @@ public final class ClientWorld {
     }
 
     /**
+     * The torch use {@code sequence} placed ({@code StandingAndWallBlockItem.getPlacementState} with a {@code TorchBlock}
+     * {@code standing} and a {@code WallTorchBlock} {@code wall}), where the clicked block alone decides it, or null.
+     * {@code BlockPlaceContext.getNearestLookingDirections} puts the clicked face's opposite first when the clicked block
+     * is not replaced: on the top face that is down, the standing torch, which survives where the block below (the
+     * clicked one) supports its centre up ({@code BaseTorchBlock.canSurvive}: {@code Block.canSupportCenter}, no tag for
+     * up); on a side it is the wall torch's first horizontal direction too, so {@code WallTorchBlock.getStateForPlacement}
+     * faces it the clicked face, which survives where that face of the block behind (the clicked one) is sturdy. Where
+     * that first choice may not survive, the look decides; on the bottom face, too. A torch has no collision
+     * ({@code isUnobstructed} passes), no {@code onPlace} or {@code setPlacedBy}, and its neighbours must not react to it.
+     */
+    public PlacementPlan torchPlacementPlan(int sequence, String standing, String wall) {
+        ServerboundPacket.UseItemOn use = uses.get(sequence);
+        if (standing == null || wall == null || use == null || storage == null || hasUnlocatedPredictionBefore(sequence)) {
+            return null;
+        }
+        BlockPosition c = use.position();
+        BlockFace face = use.face();
+        int ty = c.y() + face.stepY();
+        if (ty < minY() || ty >= minY() + height()) {
+            return null;
+        }
+        int[][] before = useBefore.get(sequence);
+        if (before == null || before[0] == null || before[1] == null || !clickedAllowsPlacement(before[0], standing) || !pureAir(before[1])
+                || !neighboursNonReactive(before)) {
+            return null;
+        }
+        int chosen;
+        if (face == BlockFace.UP) {
+            if (!supportsCentreUp(before[0])) {
+                return null;
+            }
+            chosen = states.onlyStateOf(standing);
+        } else if (face == BlockFace.DOWN) {
+            return null;
+        } else {
+            int sturdy = switch (face) {
+                case NORTH -> BlockStates.STURDY_NORTH;
+                case SOUTH -> BlockStates.STURDY_SOUTH;
+                case WEST -> BlockStates.STURDY_WEST;
+                default -> BlockStates.STURDY_EAST;
+            };
+            for (int s : before[0]) {
+                if (!states.has(s, sturdy) || states.has(s, BlockStates.DYNAMIC_SHAPE)) {
+                    return null;
+                }
+            }
+            chosen = states.stateOf(wall, "facing=" + face.name().toLowerCase(java.util.Locale.ROOT));
+        }
+        if (chosen < 0 || !states.collisionShape(chosen).isEmpty()) {
+            return null;
+        }
+        return PlacementPlan.single(new BlockPosition(c.x() + face.stepX(), ty, c.z() + face.stepZ()), chosen);
+    }
+
+    /**
+     * Every state supports a block's centre on its top face ({@code Block.canSupportCenter(level, pos, UP)}): a full
+     * block of a fixed shape, sturdy on its four sides, which {@code BlockStatesDataTest} proves supports the centre up
+     * in every world (a full collision alone does not: leaves have no support shape).
+     */
+    private boolean supportsCentreUp(int[] possible) {
+        if (!allFullSturdyBlock(possible)) {
+            return false;
+        }
+        for (int s : possible) {
+            for (int side : new int[] {BlockStates.STURDY_NORTH, BlockStates.STURDY_SOUTH, BlockStates.STURDY_WEST, BlockStates.STURDY_EAST}) {
+                if (!states.has(s, side)) {
+                    return false;
+                }
+            }
+        }
+        return true;
+    }
+
+    /**
      * Whether use {@code sequence} clicked a block whose class declares neither {@code useItemOn} nor
      * {@code useWithoutItem} ({@link BlockStates#INTERACTIVE}) in every state the client may have held there. With nothing
      * in the hand such a use changes no block (decompiled 1.21.11 {@code MultiPlayerGameMode.performUseItemOn}: the

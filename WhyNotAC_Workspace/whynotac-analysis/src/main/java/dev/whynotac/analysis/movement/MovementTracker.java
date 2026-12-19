@@ -2504,9 +2504,10 @@ public final class MovementTracker {
      * {@code MultiPlayerGameMode.useItemOn}, {@code performUseItemOn}, {@code ItemStack.useOn}, {@code BlockItem.place}):
      * every state may build ({@code mayBuild}: survival or creative); no item may be on cooldown ({@code ItemCooldowns}:
      * none sent); the hand holds, in every inventory state, a stack of one block item that places one state of a full
-     * cube ({@link ItemPrototypes.Prototype#places}), not made consumable nor given a cooldown by its patch, of which
-     * the uses on a block since it was last set (each takes one at most) leave one; the blocks decide where it goes
-     * ({@link ClientWorld#placement}); no entity that keeps blocks out is near; and the player's box is in the way of the new block in every
+     * cube ({@link ItemPrototypes.Prototype#places}) or a torch ({@link ItemPrototypes.Prototype#wallTorch}), not made
+     * consumable nor given a cooldown or a block_state by its patch, of which the uses on a block since it was last set
+     * (each takes one at most) leave one; the blocks decide where it goes and what it is ({@link ClientWorld#placement},
+     * {@link ClientWorld#torchPlacementPlan}); no entity that keeps blocks out is near; and the player's box is in the way of the new block in every
      * state or in none ({@code Level.isUnobstructed}: entities with {@code blocksBuilding}, the player too). In the way,
      * nothing is placed and the use fails; else the block is placed. A use whose hand is empty in every inventory state,
      * on a block that is not {@link BlockStates#INTERACTIVE} in any state the client may hold there, or only opens a menu
@@ -2627,11 +2628,16 @@ public final class MovementTracker {
                 item = stack.item();
             }
             ItemPrototypes.Prototype prototype = item == null ? null : PROTOTYPES.get(item);
-            if (prototype == null || prototype.places() == null) {
+            if (prototype == null || prototype.places() == null && prototype.wallTorch() == null) {
                 return "not a resolved block item";
             }
-            String facing = states.onlyStateOf(prototype.places()) < 0 ? unanimousHorizontalFacing(in, starts) : null;
-            ClientWorld.PlacementPlan plan = world.placementPlanForItem(use.sequence(), prototype.places(), facing);
+            ClientWorld.PlacementPlan plan;
+            if (prototype.places() == null) { // a torch: the clicked block and face decide it, or nothing does
+                plan = world.torchPlacementPlan(use.sequence(), prototype.torch(), prototype.wallTorch());
+            } else {
+                String facing = states.onlyStateOf(prototype.places()) < 0 ? unanimousHorizontalFacing(in, starts) : null;
+                plan = world.placementPlanForItem(use.sequence(), prototype.places(), facing);
+            }
             if (plan == null) {
                 return "the blocks or item state do not decide placement";
             }

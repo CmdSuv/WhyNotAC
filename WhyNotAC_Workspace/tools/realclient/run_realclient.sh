@@ -144,6 +144,7 @@ for c in "forceload add 32 -16 191 16" "gamerule random_tick_speed 0" "gamerule 
   "fill -129 -61 -67 -129 -61 -62 minecraft:lava" \
   "fill 76 -61 -40 87 -61 -28 minecraft:ice" "fill 88 -61 -40 100 -61 -28 minecraft:blue_ice" "fill 101 -60 -40 101 -59 -28 minecraft:stone" \
   "fill 76 -61 -26 84 -61 -24 minecraft:slime_block" "fill 50 -57 38 52 -57 40 minecraft:stone" "fill 110 -61 -45 111 -61 -43 minecraft:air" \
+  "fill 34 -61 20 39 -61 25 minecraft:stone" "fill 38 -60 21 38 -60 24 minecraft:stone" \
   "execute in minecraft:the_nether run forceload add -16 -16 31 31" \
   "execute in minecraft:the_nether run fill -1 99 -1 21 108 21 minecraft:glass hollow" \
   "execute in minecraft:the_nether run fill 0 100 0 20 102 20 minecraft:glass" \
@@ -471,6 +472,14 @@ for c in "item replace entity $NAME hotbar.6 with minecraft:cobblestone 32" "ite
 echo "tp $NAME 52.5 -60 32.5 0 0" > "$FIFO"; sleep 1.5
 python3 -I "$HERE/course.py" "$DISPLAY_NUM" e/0.05 -/0.8 move:71:134/0.3 Shift_L,Button1/0.1 -/0.4 move:36:0/0.3 Shift_L,Button1/0.1 -/0.4 \
   move:-252:-116/0.3 Shift_L,Button1/0.1 -/0.4 Escape/0.05 -/0.8; sleep 0.5
+# Torches (StandingAndWallBlockItem) on a stone wall (x 38, z 21..24) on a stone floor (grass next to a torch would react
+# to it): a wall torch on the wall's west face (z 23), a standing torch on its top (z 21). The clicked face's opposite is
+# the first looking direction (BlockPlaceContext.getNearestLookingDirections), so the clicked block alone decides each.
+echo "item replace entity $NAME weapon.mainhand with minecraft:torch 16" > "$FIFO"; sleep 0.5
+echo "tp $NAME 35.5 -60 23.5 -90 24" > "$FIFO"; sleep 1.5
+run_course Button3/0.1 -/1.0; sleep 0.5
+echo "tp $NAME 35.5 -60 21.5 -90 11.68" > "$FIFO"; sleep 1.5
+run_course Button3/0.1 -/1.0; sleep 0.5
 # Running on after the claim was lost (#102), from x 40.5, z 88.5 east by a little south (yaw -80: off the axes, where the
 # motion along the one the run does not follow would only halve towards zero), looking 50 degrees down: walking, a wooden
 # axe's use on the ground ahead (AxeItem.useOn finds nothing to strip on grass and passes, Item.use passes: nothing

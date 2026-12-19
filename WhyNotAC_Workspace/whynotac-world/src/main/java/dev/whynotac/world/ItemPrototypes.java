@@ -32,10 +32,13 @@ public final class ItemPrototypes {
      * {@code BlockItem.useOn} places that block or nothing; null for every other item), and whether a use on a block does
      * nothing with it on the client ({@code plainUseOn}: no class of it below Item declares {@code useOn}, whose default
      * returns PASS, but HoeItem and ShovelItem, whose {@code useOn} changes neither the block nor the stack on the client:
-     * the server tills, flattens or dowses and sends the block).
+     * the server tills, flattens or dowses and sends the block), and the two blocks a torch places ({@code torch},
+     * {@code wallTorch}: a {@code StandingAndWallBlockItem} attached downwards whose blocks are a {@code TorchBlock} and a
+     * {@code WallTorchBlock} exactly, not consumable and without {@code minecraft:use_cooldown}; null for every other item).
      */
     public record Prototype(String key, Stack.AttackRange attackRange, String useRemainder, String swapSlot, boolean piercing, boolean stable,
-            boolean useCanSprint, float useSpeed, UseKind useKind, Tool tool, String places, boolean plainUseOn) {}
+            boolean useCanSprint, float useSpeed, UseKind useKind, Tool tool, String places, boolean plainUseOn, String torch,
+            String wallTorch) {}
 
     /**
      * {@code net.minecraft.world.item.component.Tool} (null on a prototype without one): the rules in order and the
@@ -97,7 +100,8 @@ public final class ItemPrototypes {
                                 case "release-moves" -> UseKind.RELEASE_MOVES;
                                 case "changes-blocks" -> UseKind.CHANGES_BLOCKS;
                                 default -> UseKind.PLAIN;
-                            }, tool(cells[8]), cells[9].equals("-") ? null : cells[9], cells.length > 10 && cells[10].equals("plain-use-on")));
+                            }, tool(cells[8]), cells[9].equals("-") ? null : cells[9], cells[10].equals("plain-use-on"),
+                            cells[11].equals("-") ? null : cells[11].split(">")[0], cells[11].equals("-") ? null : cells[11].split(">")[1]));
                 }
             }
             vanilla = table = new ItemPrototypes(Map.copyOf(items));
@@ -134,7 +138,7 @@ public final class ItemPrototypes {
      * The shipped table: {@code key attackRange(min:max:minCreative:maxCreative:margin:mobFactor | -) useRemainder(item | -)
      * swapSlot(slot | -) piercing(piercing | -) stable(stable | -) useEffects(sprint|slow:speedMultiplier)
      * useKind(self-ending | release-moves | changes-blocks | -) tool(defaultSpeed|rule|rule... | -) places(block | -)
-     * useOn(plain-use-on | -)}, a rule being
+     * useOn(plain-use-on | -) torch(standing>wall | -)}, a rule being
      * {@code blocks=speed=correctForDrops} with {@code blocks} a tag ({@code #key}) or comma-separated block keys and
      * {@code -} for no speed or no drop rule.
      */

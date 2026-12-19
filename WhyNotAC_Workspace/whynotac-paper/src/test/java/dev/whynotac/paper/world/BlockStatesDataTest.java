@@ -311,6 +311,37 @@ class BlockStatesDataTest {
         assertTrue(seen >= 5, "game-master blocks: " + seen);
     }
 
+    /**
+     * {@code ClientWorld.supportsCentreUp}: a full block of a fixed shape ({@link BlockStates#FULL_BLOCK}, neither
+     * {@link BlockStates#DYNAMIC_SHAPE} nor {@link BlockStates#CONTEXTUAL_COLLISION}) sturdy on its four sides supports a
+     * centre on its top ({@code Block.canSupportCenter} up, which reads no tag: {@code isFaceSturdy(UP, CENTER)}). Its
+     * shape is not dynamic, so {@code isFaceSturdy} answers from the state's cache, made in an empty world, in every world.
+     * A full collision alone would not do: leaves have no support shape.
+     */
+    @Test
+    void aFullFixedBlockSturdyOnItsSidesSupportsACentreOnItsTop() {
+        BlockStates shipped = BlockStates.vanilla();
+        int sides = BlockStates.STURDY_NORTH | BlockStates.STURDY_SOUTH | BlockStates.STURDY_WEST | BlockStates.STURDY_EAST;
+        int seen = 0;
+        for (BlockState state : Block.BLOCK_STATE_REGISTRY) {
+            int id = Block.getId(state);
+            int flags = shipped.flags(id);
+            if ((flags & BlockStates.FULL_BLOCK) == 0 || (flags & (BlockStates.DYNAMIC_SHAPE | BlockStates.CONTEXTUAL_COLLISION)) != 0
+                    || (flags & sides) != sides) {
+                continue;
+            }
+            assertTrue(!state.getBlock().hasDynamicShape(), shipped.block(id));
+            assertTrue(state.isFaceSturdy(EmptyBlockGetter.INSTANCE, BlockPos.ZERO, Direction.UP, net.minecraft.world.level.block.SupportType.CENTER),
+                    shipped.block(id) + "[" + shipped.properties(id) + "]");
+            seen++;
+        }
+        assertTrue(seen > 500, "full sturdy states: " + seen);
+        int leaves = Block.getId(Blocks.OAK_LEAVES.defaultBlockState());
+        assertTrue(shipped.has(leaves, BlockStates.FULL_BLOCK) && !shipped.has(leaves, BlockStates.STURDY_NORTH));
+        assertTrue(!Blocks.OAK_LEAVES.defaultBlockState().isFaceSturdy(EmptyBlockGetter.INSTANCE, BlockPos.ZERO, Direction.UP,
+                net.minecraft.world.level.block.SupportType.CENTER));
+    }
+
     @Test
     void shippedDataMatchesTheServerRegistry() throws Exception {
         BlockStates server = generate();
