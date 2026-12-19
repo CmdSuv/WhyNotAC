@@ -1441,6 +1441,29 @@ class MovementCheckTest {
     }
 
     @Test
+    void aBlockItemWithABlockStateOfItsOwnEndsTheClaimAtItsPlacement() throws Exception {
+        // BlockItem.place sets the stack's block_state properties on what it placed: a slab item may place a double slab,
+        // a full block, where the model would put a bottom slab
+        List<Stack> items = new ArrayList<>();
+        for (int i = 0; i < 46; i++) {
+            items.add(Stack.EMPTY);
+        }
+        items.set(36, new Stack("minecraft:stone_slab", 64, List.of("minecraft:block_state"), List.of(), null, false));
+        out(new ClientboundPacket.ContainerSetContent(0, 1, items, Stack.EMPTY));
+        sync();
+        place(2, 64, 0, STONE);
+        ticks(3, NONE, -90.0F, 0.0F);
+        int before = ticks.size();
+        keybinds.add(new ServerboundPacket.UseItemOn(Hand.MAIN_HAND, new BlockPosition(2, 64, 0),
+                BlockFace.WEST, new Vec3d(2.0, 64.25, 0.5), false, false, ++blockSequence));
+        keybinds.add(new ServerboundPacket.Swing(Hand.MAIN_HAND));
+        tick(NONE, -90.0F, 0.0F, Vec3d.ZERO);
+        assertTrue(ticks.get(before).outcome() != MovementTracker.Outcome.EXPLAINED
+                && "item use on a block: the stack in the hand is not known".equals(ticks.get(before).reason()), String.valueOf(ticks.subList(before, ticks.size())));
+        assertEquals(0, count(MovementTracker.Outcome.UNEXPLAINED), String.valueOf(ticks));
+    }
+
+    @Test
     void placingStraightStairsRemainsExplained() throws Exception {
         int oakStair = STATES.stateOf("minecraft:oak_stairs", "facing=west,half=bottom,shape=straight,waterlogged=false");
         holdItem("minecraft:oak_stairs", 64);

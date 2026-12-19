@@ -207,6 +207,11 @@ ilerletmek. Her adımı doğrula, commit'le, push'la, CI'ın yeşil kaldığın�
   bloğu yalnızca sunucuda değiştirir. Veri testi bu iki sınıfı `plain-use-on` sayar (`CLIENT_INERT_USE_ON`); sunucunun
   gönderdiği toprak/patika her blok güncellemesi gibi izlenir. Balta istemcide de soyduğundan çözülmez (gerçek istemci
   koşusundaki balta aşaması bu yüzden iddiayı bilerek bırakır). Elimizdeki kayıtlarda çapa/kürek yok: kanıtlar ve kapsam aynı.
+  Sağlamlık düzeltmesi: blok yerleştirme modeli eldeki yığının eklenmiş `minecraft:block_state` bileşenini okumuyordu.
+  1.21.11 istemci bayt kodu: `BlockItem.place` yerleşen bloğa bu bileşenin özelliklerini uygular (`updateBlockStateFromTag`,
+  istemcide de `setBlock`); örn. `{type:"double"}` taşıyan basamak eşyası tam blok koyar, model yarım basamak sanardı
+  (oyuncu üstüne çıkınca yanlış bulgu). Artık böyle bir yığının yerleştirmesi çözülmez (iddia düşer). Kayıtlarda yok:
+  kanıtlar aynı.
 - **Dağıtım:** derlenmiş eklenti depoda `dist/WhyNotAC.jar`; her kod değişikliğinde yeniden derle
   (`./gradlew :whynotac-paper:jar`), kopyala, commit'le ve sahibe gönder.
 

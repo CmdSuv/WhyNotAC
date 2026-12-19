@@ -217,6 +217,8 @@ public final class MovementTracker {
     static final String COOLDOWN = "minecraft:cooldown";
     static final String CONSUMABLE = "minecraft:consumable";
     static final String USE_COOLDOWN = "minecraft:use_cooldown";
+    /** Sets properties of the block a block item places ({@code BlockItem.updateBlockStateFromTag}, after the placement). */
+    static final String BLOCK_STATE = "minecraft:block_state";
     /** This tick's {@link #handItems}, by hand. */
     private final Map<Hand, List<HandItem>> handsNow = new java.util.EnumMap<>(Hand.class);
     static final String LEATHER_BOOTS = "minecraft:leather_boots";
@@ -2618,7 +2620,8 @@ public final class MovementTracker {
                 if (stack == null || stack.isEmpty() || v.blockUses(slot) < 0 || taken < 0 || stack.count() - taken < 1) {
                     return "the stack in the hand is not known";
                 }
-                if (item != null && !item.equals(stack.item()) || stack.added().contains(CONSUMABLE) || stack.added().contains(USE_COOLDOWN)) {
+                if (item != null && !item.equals(stack.item()) || stack.added().contains(CONSUMABLE) || stack.added().contains(USE_COOLDOWN)
+                        || stack.added().contains(BLOCK_STATE)) { // a block_state of its own changes what it places
                     return "the stack in the hand is not known";
                 }
                 item = stack.item();
