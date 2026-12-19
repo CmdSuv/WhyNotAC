@@ -51,6 +51,36 @@ class UpdateTagsTranslationTest {
                         new ClientboundPacket.UpdateTags.Tag("minecraft:water", new int[] {2, 1}))))), translated);
     }
 
+    /**
+     * {@code EngineTags}: vanilla's {@code minecraft:unstable_bottom_center} is {@code #minecraft:fence_gates}, exactly the
+     * blocks named {@code *_fence_gate} (the game's own tag files).
+     */
+    @Test
+    void theUnstableBottomCentreTagIsTheFenceGates() throws java.io.IOException {
+        assertEquals(List.of("#minecraft:fence_gates"), tagValues("unstable_bottom_center"));
+        java.util.Set<String> gates = new java.util.TreeSet<>();
+        for (net.minecraft.world.level.block.Block block : BuiltInRegistries.BLOCK) {
+            String key = BuiltInRegistries.BLOCK.getKey(block).toString();
+            if (key.endsWith("_fence_gate")) {
+                gates.add(key);
+            }
+        }
+        assertEquals(12, gates.size());
+        assertEquals(gates, new java.util.TreeSet<>(tagValues("fence_gates")));
+    }
+
+    private static List<String> tagValues(String tag) throws java.io.IOException {
+        try (java.io.InputStream in = net.minecraft.world.level.block.Block.class.getResourceAsStream("/data/minecraft/tags/block/" + tag + ".json")) {
+            String json = new String(in.readAllBytes(), java.nio.charset.StandardCharsets.UTF_8);
+            List<String> values = new java.util.ArrayList<>();
+            java.util.regex.Matcher m = java.util.regex.Pattern.compile("\"(#?minecraft:[a-z0-9_]+)\"").matcher(json);
+            while (m.find()) {
+                values.add(m.group(1));
+            }
+            return values;
+        }
+    }
+
     @Test
     void theMovementEnginesRegistryIdsAreTheGames() {
         assertEquals(BuiltInRegistries.FLUID.getId(Fluids.FLOWING_WATER), EngineTags.FLOWING_WATER);

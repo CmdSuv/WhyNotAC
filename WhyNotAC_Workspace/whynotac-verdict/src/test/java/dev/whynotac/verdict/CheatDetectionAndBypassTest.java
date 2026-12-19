@@ -764,12 +764,15 @@ final class CheatDetectionAndBypassTest {
         }
         List<Integer> fences = new ArrayList<>();
         List<Integer> walls = new ArrayList<>();
+        List<Integer> fenceGates = new ArrayList<>();
         for (int id = 0; id < STATES.blockCount(); id++) {
             String key = STATES.blockKey(id);
             if (key.endsWith("_fence")) {
                 fences.add(id);
             } else if (key.endsWith("_wall")) {
                 walls.add(id);
+            } else if (key.endsWith("_fence_gate")) {
+                fenceGates.add(id);
             }
         }
         return new ClientboundPacket.UpdateTags(List.of(
@@ -779,7 +782,8 @@ final class CheatDetectionAndBypassTest {
                         tag("minecraft:fall_damage_resetting", fallDamageResetting),
                         tag("minecraft:fences", fences),
                         tag("minecraft:walls", walls),
-                        tag("minecraft:strider_warm_blocks", List.of(STATES.blockId(STATES.firstStateOf("minecraft:lava")))))),
+                        tag("minecraft:strider_warm_blocks", List.of(STATES.blockId(STATES.firstStateOf("minecraft:lava")))),
+                        tag("minecraft:unstable_bottom_center", fenceGates))),
                 new ClientboundPacket.UpdateTags.RegistryTags("minecraft:entity_type", List.of(
                         tag("minecraft:powder_snow_walkable_mobs", List.of()),
                         tag("minecraft:can_float_while_ridden", List.of(

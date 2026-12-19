@@ -24,6 +24,8 @@ import java.util.List;
  *   <li>{@code minecraft:strider_warm_blocks} ({@code Strider.tick}'s suffocation): exactly lava.
  *   <li>{@code minecraft:can_float_while_ridden} ({@code LivingEntity.floatInWaterWhileRidden}): exactly
  *       {@link dev.whynotac.physics.Horse#FLOATS_WHILE_RIDDEN}.
+ *   <li>{@code minecraft:unstable_bottom_center} ({@code Block.canSupportCenter} down, which a lantern hung under a block
+ *       reads in the replica's placements): exactly the blocks named {@code *_fence_gate}.
  * </ul>
  */
 public final class EngineTags {
@@ -49,6 +51,7 @@ public final class EngineTags {
     private final int[] fences;
     private final int[] walls;
     private final int[] striderWarmBlocks;
+    private final int[] unstableBottomCenter;
 
     public EngineTags(BlockStates states) {
         climbable = ids(states, OnFoot.CLIMBABLE);
@@ -57,16 +60,20 @@ public final class EngineTags {
         striderWarmBlocks = ids(states, HorseRide.STRIDER_WARM_BLOCKS);
         List<Integer> f = new ArrayList<>();
         List<Integer> w = new ArrayList<>();
+        List<Integer> g = new ArrayList<>();
         for (int id = 0; id < states.blockCount(); id++) {
             String key = states.blockKey(id);
             if (key.endsWith("_fence")) {
                 f.add(id);
             } else if (key.endsWith("_wall")) {
                 w.add(id);
+            } else if (key.endsWith("_fence_gate")) {
+                g.add(id);
             }
         }
         fences = f.stream().mapToInt(Integer::intValue).toArray();
         walls = w.stream().mapToInt(Integer::intValue).toArray();
+        unstableBottomCenter = g.stream().mapToInt(Integer::intValue).toArray();
     }
 
     private static int[] ids(BlockStates states, java.util.Set<String> blocks) {
@@ -105,6 +112,9 @@ public final class EngineTags {
         if (!tags.certainlyExactly(ClientTags.ENTITY_TYPE, "minecraft:can_float_while_ridden",
                 new int[] {CAMEL, CAMEL_HUSK, DONKEY, HORSE, MULE, ZOMBIE_HORSE})) {
             return "minecraft:can_float_while_ridden";
+        }
+        if (!tags.certainlyExactly(ClientTags.BLOCK, "minecraft:unstable_bottom_center", unstableBottomCenter)) {
+            return "minecraft:unstable_bottom_center";
         }
         return null;
     }

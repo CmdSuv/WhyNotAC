@@ -3038,6 +3038,28 @@ class MovementCheckTest {
     }
 
     @Test
+    void noFindingWhileTheClientMayHoldAnotherUnstableBottomCentre() throws Exception {
+        // a datapack puts stone in unstable_bottom_center: a lantern under stone does not hang on the client, while the
+        // replica's placement takes the tag as vanilla's (the fence gates)
+        ClientboundPacket.UpdateTags vanilla = VanillaTagsPacket.packet();
+        List<ClientboundPacket.UpdateTags.RegistryTags> registries = new ArrayList<>(vanilla.registries());
+        List<ClientboundPacket.UpdateTags.Tag> tags = new ArrayList<>(registries.get(0).tags());
+        int last = tags.size() - 1;
+        assertEquals("minecraft:unstable_bottom_center", tags.get(last).name());
+        int[] ids = java.util.Arrays.copyOf(tags.get(last).ids(), tags.get(last).ids().length + 1);
+        ids[ids.length - 1] = STATES.blockId(STONE);
+        tags.set(last, new ClientboundPacket.UpdateTags.Tag("minecraft:unstable_bottom_center", ids));
+        registries.set(0, new ClientboundPacket.UpdateTags.RegistryTags("minecraft:block", tags));
+        out(new ClientboundPacket.UpdateTags(registries));
+        sync();
+        ticks(5, NONE, 30.0F);
+        ticks(20, FORWARD, 30.0F);
+        tick(FORWARD, 30.0F, 0.0F, new Vec3d(0.0, 0.0, 0.01));
+        assertEquals(List.of(), evidence, "the engine takes the tags as vanilla's");
+        assertEquals(1, count(MovementTracker.Outcome.UNEXPLAINED), "the tick is still unexplained, only not claimed");
+    }
+
+    @Test
     void hoveringInTheAirIsAFinding() throws Exception {
         ticks(5, NONE, 30.0F);
         // jump, then stay at the top: the client cancels gravity

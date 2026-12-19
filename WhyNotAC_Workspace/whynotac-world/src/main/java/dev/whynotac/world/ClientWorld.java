@@ -1454,8 +1454,8 @@ public final class ClientWorld {
             if (above == null || below == null) {
                 return null;
             }
-            boolean belowFull = allFullSturdyBlock(below);
-            boolean aboveFull = allFullSturdyBlock(above);
+            boolean belowFull = supportsCentre(below); // LanternBlock.canSurvive: Block.canSupportCenter toward the lantern
+            boolean aboveFull = supportsCentre(above);
             boolean aboveAir = pureAir(above);
             boolean belowAir = pureAir(below);
             String wl = inWater ? "true" : "false";
@@ -1504,7 +1504,7 @@ public final class ClientWorld {
         }
         int chosen;
         if (face == BlockFace.UP) {
-            if (!supportsCentreUp(before[0])) {
+            if (!supportsCentre(before[0])) {
                 return null;
             }
             chosen = states.onlyStateOf(standing);
@@ -1531,11 +1531,13 @@ public final class ClientWorld {
     }
 
     /**
-     * Every state supports a block's centre on its top face ({@code Block.canSupportCenter(level, pos, UP)}): a full
-     * block of a fixed shape, sturdy on its four sides, which {@code BlockStatesDataTest} proves supports the centre up
-     * in every world (a full collision alone does not: leaves have no support shape).
+     * Every state supports a block's centre on its top and its bottom face ({@code Block.canSupportCenter} up and down):
+     * a full block of a fixed shape, sturdy on its four sides, which {@code BlockStatesDataTest} proves sturdy for a
+     * centre up and down in every world (a full collision alone is not: leaves have no support shape). Down, the block
+     * must not be in {@code minecraft:unstable_bottom_center} either: the movement check claims nothing unless the
+     * client holds that tag as vanilla does, the fence gates only, none of them a full block ({@code EngineTags}).
      */
-    private boolean supportsCentreUp(int[] possible) {
+    private boolean supportsCentre(int[] possible) {
         if (!allFullSturdyBlock(possible)) {
             return false;
         }

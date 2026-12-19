@@ -222,7 +222,13 @@ ilerletmek. Her adımı doğrula, commit'le, push'la, CI'ın yeşil kaldığın�
   rastgele durumda (~280 çözülen) her bakış sırasında vanilya döngüsüyle birebir eşleşir; Paper bu metodun sonuna
   `BlockCanBuildEvent` ekler, test vanilya döngüsünü oyunun kendi blok metotlarıyla kurar. Mutasyonlar (sabit yön,
   sağlamlık yok, destek yok, bağlantı yok) yakalandı. Gerçek istemci kursuna meşale aşaması eklendi (taş duvar, x 38).
-  Kayıtlarda meşale yerleştirmesi yok: kanıtlar ve kapsam aynı.
+  Kayıtlarda meşale yerleştirmesi yok: kanıtlar ve kapsam aynı. CI gerçek istemci koşusunda meşale aşaması 86/86 tik
+  EXPLAINED.
+  Fener (lantern) sağlamlaştırması: asılı fener `Block.canSupportCenter` aşağıyı okur, bu da `#unstable_bottom_center`
+  etiketine bakar (vanilyada yalnız çit kapıları); sunucu datapack ile değiştirirse kopya istemciden ayrılırdı. Etiket
+  `EngineTags`'e eklendi (farklı olabilirse hareket kontrolü iddia etmez; vanilya içeriği oyunun etiket dosyalarından
+  test ediliyor). Fenerin destek vekili meşaleninkiyle aynı, yukarı ve aşağı kanıtlı koşula bağlandı (yaprak gibi tam
+  çarpışmalı ama desteksiz bloklar dışarıda). Kanıtlar ve kapsam aynı.
 - **Dağıtım:** derlenmiş eklenti depoda `dist/WhyNotAC.jar`; her kod değişikliğinde yeniden derle
   (`./gradlew :whynotac-paper:jar`), kopyala, commit'le ve sahibe gönder.
 

@@ -312,14 +312,15 @@ class BlockStatesDataTest {
     }
 
     /**
-     * {@code ClientWorld.supportsCentreUp}: a full block of a fixed shape ({@link BlockStates#FULL_BLOCK}, neither
+     * {@code ClientWorld.supportsCentre}: a full block of a fixed shape ({@link BlockStates#FULL_BLOCK}, neither
      * {@link BlockStates#DYNAMIC_SHAPE} nor {@link BlockStates#CONTEXTUAL_COLLISION}) sturdy on its four sides supports a
-     * centre on its top ({@code Block.canSupportCenter} up, which reads no tag: {@code isFaceSturdy(UP, CENTER)}). Its
-     * shape is not dynamic, so {@code isFaceSturdy} answers from the state's cache, made in an empty world, in every world.
-     * A full collision alone would not do: leaves have no support shape.
+     * centre on its top and its bottom ({@code Block.canSupportCenter}: {@code isFaceSturdy(direction, CENTER)}, and down
+     * not in {@code #unstable_bottom_center}, vanilla's fence gates, none of them such a block). Its shape is not dynamic,
+     * so {@code isFaceSturdy} answers from the state's cache, made in an empty world, in every world. A full collision
+     * alone would not do: leaves have no support shape.
      */
     @Test
-    void aFullFixedBlockSturdyOnItsSidesSupportsACentreOnItsTop() {
+    void aFullFixedBlockSturdyOnItsSidesSupportsACentreOnItsTopAndBottom() {
         BlockStates shipped = BlockStates.vanilla();
         int sides = BlockStates.STURDY_NORTH | BlockStates.STURDY_SOUTH | BlockStates.STURDY_WEST | BlockStates.STURDY_EAST;
         int seen = 0;
@@ -331,8 +332,11 @@ class BlockStatesDataTest {
                 continue;
             }
             assertTrue(!state.getBlock().hasDynamicShape(), shipped.block(id));
-            assertTrue(state.isFaceSturdy(EmptyBlockGetter.INSTANCE, BlockPos.ZERO, Direction.UP, net.minecraft.world.level.block.SupportType.CENTER),
-                    shipped.block(id) + "[" + shipped.properties(id) + "]");
+            for (Direction d : new Direction[] {Direction.UP, Direction.DOWN}) {
+                assertTrue(state.isFaceSturdy(EmptyBlockGetter.INSTANCE, BlockPos.ZERO, d, net.minecraft.world.level.block.SupportType.CENTER),
+                        shipped.block(id) + "[" + shipped.properties(id) + "] " + d);
+            }
+            assertTrue(!(state.getBlock() instanceof net.minecraft.world.level.block.FenceGateBlock), shipped.block(id));
             seen++;
         }
         assertTrue(seen > 500, "full sturdy states: " + seen);
