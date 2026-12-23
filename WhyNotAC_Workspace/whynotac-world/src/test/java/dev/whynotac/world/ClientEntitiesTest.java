@@ -1133,4 +1133,70 @@ class ClientEntitiesTest {
         entities.unregisterDecoy(decoyHuskId);
         assertTrue(!entities.mayHavePusherNear(1, 4.5, 63.5, 4.5, 5.5, 66.0, 5.5, 64.0));
     }
+
+    private static ClientboundPacket.SetEquipment harness(int id, String item) {
+        return new ClientboundPacket.SetEquipment(id, List.of(new ClientboundPacket.SetEquipment.Slot("body",
+                item == null ? dev.whynotac.protocol.packet.Stack.EMPTY
+                        : new dev.whynotac.protocol.packet.Stack(item, 1, List.of(), List.of(), null, false))));
+    }
+
+    @Test
+    void syncRightBeforeDismountOfControlledHappyGhastKeepsExactReleasePosition() {
+        out(add(40, "minecraft:happy_ghast", 10.5, 64.0, 10.5));
+        out(harness(40, "minecraft:blue_harness"));
+        out(new ClientboundPacket.SetPassengers(40, new int[] {SELF}));
+        sync();
+        Vec3d moved = new Vec3d(18.5, 70.0, 10.5);
+        entities.onEvent(new TimelineEvent.Inbound(sequence++, sequence, 0,
+                new ServerboundPacket.MoveVehicle(moved, -90.0F, -10.0F, false)));
+        tick();
+
+        // Server sends EntityPositionSync right before SetPassengers[]: while equipped and controlled at the
+        // previous tick, HappyGhast.isLocalInstanceAuthoritative() is still true, so handleEntityPositionSync
+        // only updates VecDeltaCodec and Op.Release places the ghast at the exact MoveVehicle position.
+        out(new ClientboundPacket.EntityPositionSync(40, moved, Vec3d.ZERO, -90.0F, -10.0F, false));
+        out(new ClientboundPacket.SetPassengers(40, new int[] {}));
+        sync();
+        tick();
+
+        assertEquals(moved, entities.exactPosition(40));
+        assertEquals(List.of(), entities.solids(SELF, -1.0, 63.0, -1.0, 2.0, 66.0, 2.0, 64.0),
+                "Far-away happy ghast at exact position must not trigger unknown collider near player");
+    }
+
+    @Test
+    void syncAfterHappyGhastStaysStillOrHarnessRemovalDoesNotAssumeExactReleasePosition() {
+        // Case 1: HappyGhast.STAYS_STILL set before EntityPositionSync ends client authority.
+        out(add(41, "minecraft:happy_ghast", 10.5, 64.0, 10.5));
+        out(harness(41, "minecraft:blue_harness"));
+        out(new ClientboundPacket.SetPassengers(41, new int[] {SELF}));
+        sync();
+        Vec3d moved = new Vec3d(18.5, 70.0, 10.5);
+        entities.onEvent(new TimelineEvent.Inbound(sequence++, sequence, 0,
+                new ServerboundPacket.MoveVehicle(moved, -90.0F, -10.0F, false)));
+        tick();
+
+        out(data(41, 18, ClientboundPacket.SetEntityData.Kind.BOOLEAN, 1)); // HappyGhast.STAYS_STILL
+        out(new ClientboundPacket.EntityPositionSync(41, moved, Vec3d.ZERO, -90.0F, -10.0F, false));
+        out(new ClientboundPacket.SetPassengers(41, new int[] {}));
+        sync();
+        tick();
+        assertNull(entities.exactPosition(41), "STAYS_STILL before sync must prevent assuming exact MoveVehicle position");
+
+        // Case 2: Harness removed before EntityPositionSync ends client authority.
+        out(add(42, "minecraft:happy_ghast", 10.5, 64.0, 10.5));
+        out(harness(42, "minecraft:blue_harness"));
+        out(new ClientboundPacket.SetPassengers(42, new int[] {SELF}));
+        sync();
+        entities.onEvent(new TimelineEvent.Inbound(sequence++, sequence, 0,
+                new ServerboundPacket.MoveVehicle(moved, -90.0F, -10.0F, false)));
+        tick();
+
+        out(harness(42, null));
+        out(new ClientboundPacket.EntityPositionSync(42, moved, Vec3d.ZERO, -90.0F, -10.0F, false));
+        out(new ClientboundPacket.SetPassengers(42, new int[] {}));
+        sync();
+        tick();
+        assertNull(entities.exactPosition(42), "Harness removal before sync must prevent assuming exact MoveVehicle position");
+    }
 }

@@ -262,7 +262,28 @@ ilerletmek. Her adımı doğrula, commit'le, push'la, CI'ın yeşil kaldığın�
     bağlantısı koptuğunda yeniden bağlanıyor (`a7198b5`).
   - `StorageManager` & `SessionRegistry`: depolama yazıcısı sınırlı (`10.000`) kuyruğa alındı, saatlik otomatik `AuditLedger`
     döndürmesi bağlandı; `RecordingSetup` artık `SessionRegistry.addListenerFirst` ile kayıt dinleyicisini `/whynotac reload`
-    sonrasında da kontrollerin önüne yerleştiriyor.
+    sonrasında da kontrollerin önüne yerleştiriyor (`b4ec109`, `054fce7`, CI 5/5 yeşil).
+- **P4 (kapsam), 2026-12-23 (konumsuz iniş/ışınlanma çapası + sürülen canlı binek senkronu):**
+  - `MovementTracker.baseOnFootSent`: 1.21.11 istemci bayt kodu (`LocalPlayer.tick` / `LocalPlayer.sendPosition` / `LocalPlayer.<init>`
+    / `ClientPacketListener.handleRespawn` / `handleSetCamera`): `xLast`, `yLast`, `zLast`, `yRotLast`, `xRotLast`,
+    `lastOnGround`, `lastHorizontalCollision`, `positionReminder` alanlarının tamamı yalnızca yaya, yüklenmiş ve
+    `isControlledCamera()` doğruyken `sendPosition()` içinde okunup yazılır; sürüş sırasında veya ışınlanma yanıtında hiç
+    değişmez; `Login` ve `Respawn` her zaman yeni `LocalPlayer` oluşturarak tümünü sıfırlar. Bu sekiz alan kesin takip
+    edilerek (`baseOnFootSent`) hem `dismountAnchor` hem `tryTeleportStage1`, oyuncunun son yaya konumuna geri indirildiği
+    veya ışınlandığı ilk tikte konum paketi göndermediği durumları (`MovePlayer.Rot`, `StatusOnly` veya paket yok) tam
+    `positionReminder` ile çapalayabiliyor.
+  - `ClientEntities`: 1.21.11 istemci bayt kodu (`ClientPacketListener.handleEntityPositionSync` / `handleMoveEntity`,
+    `AbstractHorse.getControllingPassenger`, `AbstractNautilus.getControllingPassenger`, `HappyGhast.getControllingPassenger`):
+    önceki tikte `MoveVehicle` göndermiş, eyer/koşum takılı bir at/deve/nautilus/happy ghast üzerinde `SetEquipment` (çıkarma)
+    veya `HappyGhast.STAYS_STILL` gelmedikçe `isLocalInstanceAuthoritative()` doğru kalır; inişin hemen önünde gelen
+    `EntityPositionSync`/`MoveEntity` yalnızca `VecDeltaCodec` tabanını günceller ve `Op.Release`'in tam `MoveVehicle`
+    konumunu (`r=0`) korumasını engellemez (daha önce 64 blokluk `SNAP_RADIUS` yüzünden uzak happy ghast çarpışıcı
+    sayılıyordu).
+  - Ölçüm (CI run `51323042256` gerçek istemci kaydı `114050-2d71f058.wnrec`, 21.830 tik): `EXPLAINED` `21.153 → 21.224`
+    (`%96,90 → %97,22`, `+71` tik; `UNTRACKED | riding` `180 → 109`, `anchored: dismounted` `18 → 20`), `MovementTruth`:
+    `mismatched=0`, `truthMissing=0`, `unexplained=0`, `explainedSentTicks=8.704` (`truthFound=8.704`), `mountsDiffering=0`,
+    `runAnchors=3`. Regresyon kayıtları (42.908 tik): `42.803` EXPLAINED (`%99,76`, `0 UNEXPLAINED`). 5 yeni birim testi
+    (4 pozitif mutasyonla doğrulandı, 2 negatif kontrol) eklendi.
 - **Dağıtım:** derlenmiş eklenti depoda `dist/WhyNotAC.jar`; her kod değişikliğinde yeniden derle
   (`./gradlew :whynotac-paper:jar`), kopyala, commit'le ve sahibe gönder.
 

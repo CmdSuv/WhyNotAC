@@ -5794,4 +5794,105 @@ class MovementCheckTest {
         tick(NONE, -90.0F, 0.0F, new Vec3d(0.0, 0.25, 0.0));
         assertTrue(count(MovementTracker.Outcome.UNEXPLAINED) >= 1, String.valueOf(ticks.subList(start, ticks.size())));
     }
+
+    @Test
+    void dismountBackToLastOnFootPositionSendingRotationOnlyReanchorsAtOnce() throws Exception {
+        // Stand on foot until positionReminder reaches 18 (so the first tick back on foot is 19 -> Rot only,
+        // and the second tick back on foot reaches 20 -> Pos packet).
+        ticks(19, NONE, 30.0F);
+        assertEquals(18, reminder);
+        double landX = sentX;
+        double landY = sentY;
+        double landZ = sentZ;
+        boatOnGround(6.5, 6.5);
+        mount(6.5, 6.5);
+        for (int i = 0; i < 6; i++) {
+            rideTick(NONE, Vec3d.ZERO);
+        }
+        out(new ClientboundPacket.SetPassengers(BOAT, new int[] {}));
+        int id = ++teleportId;
+        out(new ClientboundPacket.PlayerPosition(id, new Vec3d(landX, landY, landZ), Vec3d.ZERO, 0.0F, 0.0F, Set.of()));
+        out(new ClientboundPacket.RemoveEntities(new int[] {BOAT}));
+        sync();
+        player = new PlayerState(landX, landY, landZ, Vec3d.ZERO, 0.0F, 0.0F, false, false, false, false, false, 0.0,
+                false, false, false, PlayerState.Pose.STANDING, NONE, 0, 0, 0, null, false, Vec3d.ZERO,
+                false, false, false, false, null, 0);
+        in(new ServerboundPacket.AcceptTeleportation(id));
+        in(new ServerboundPacket.MovePlayer(landX, landY, landZ, 0.0F, 0.0F, true, true, false, false));
+
+        int dismountIdx = ticks.size();
+        ticks(5, NONE, 0.0F);
+        List<MovementTracker.Tick> post = ticks.subList(dismountIdx, ticks.size());
+        assertEquals("anchored: dismounted", post.getFirst().reason(), String.valueOf(post));
+        assertTrue(post.subList(1, post.size()).stream().allMatch(t -> t.outcome() == MovementTracker.Outcome.EXPLAINED), String.valueOf(post));
+        assertEquals(0, count(MovementTracker.Outcome.UNEXPLAINED), String.valueOf(post));
+        assertEquals(List.of(), evidence);
+        tick(NONE, 0.0F, 0.0F, new Vec3d(0.0, 0.25, 0.0));
+        assertTrue(count(MovementTracker.Outcome.UNEXPLAINED) >= 1, String.valueOf(ticks.subList(dismountIdx, ticks.size())));
+    }
+
+    @Test
+    void dismountBackToLastOnFootPositionWithStatusOnlySecondTickReanchorsAtOnce() throws Exception {
+        // Stand on foot with positionReminder = 5 so tick 1 back on foot sends Rot (reminder=6),
+        // tick 2 sends StatusOnly(onGround=true) (reminder=7), tick 3 sends nothing (reminder=8).
+        ticks(6, NONE, 30.0F);
+        assertEquals(5, reminder);
+        double landX = sentX;
+        double landY = sentY;
+        double landZ = sentZ;
+        boatOnGround(6.5, 6.5);
+        mount(6.5, 6.5);
+        for (int i = 0; i < 6; i++) {
+            rideTick(NONE, Vec3d.ZERO);
+        }
+        out(new ClientboundPacket.SetPassengers(BOAT, new int[] {}));
+        int id = ++teleportId;
+        out(new ClientboundPacket.PlayerPosition(id, new Vec3d(landX, landY, landZ), Vec3d.ZERO, 0.0F, 0.0F, Set.of()));
+        out(new ClientboundPacket.RemoveEntities(new int[] {BOAT}));
+        sync();
+        player = new PlayerState(landX, landY, landZ, Vec3d.ZERO, 0.0F, 0.0F, false, false, false, false, false, 0.0,
+                false, false, false, PlayerState.Pose.STANDING, NONE, 0, 0, 0, null, false, Vec3d.ZERO,
+                false, false, false, false, null, 0);
+        in(new ServerboundPacket.AcceptTeleportation(id));
+        in(new ServerboundPacket.MovePlayer(landX, landY, landZ, 0.0F, 0.0F, true, true, false, false));
+
+        int dismountIdx = ticks.size();
+        ticks(5, NONE, 0.0F);
+        List<MovementTracker.Tick> post = ticks.subList(dismountIdx, ticks.size());
+        assertEquals("anchored: dismounted", post.getFirst().reason(), String.valueOf(post));
+        assertTrue(post.subList(1, post.size()).stream().allMatch(t -> t.outcome() == MovementTracker.Outcome.EXPLAINED), String.valueOf(post));
+        assertEquals(0, count(MovementTracker.Outcome.UNEXPLAINED), String.valueOf(post));
+        assertEquals(List.of(), evidence);
+        tick(NONE, 0.0F, 0.0F, new Vec3d(0.0, 0.25, 0.0));
+        assertTrue(count(MovementTracker.Outcome.UNEXPLAINED) >= 1, String.valueOf(ticks.subList(dismountIdx, ticks.size())));
+    }
+
+    @Test
+    void absoluteTeleportBackToLastOnFootPositionWithoutPositionPacketReanchorsAtStage2() throws Exception {
+        // Stand on foot with reminder=5, lose tracking via SetCamera, then absolute zero-delta teleport back to
+        // exact xLast/yLast/zLast so both Stage 1 (onGround=false) and Stage 2 (onGround=true) send StatusOnly.
+        ticks(6, NONE, 0.0F);
+        assertEquals(5, reminder);
+        double landX = sentX;
+        double landY = sentY;
+        double landZ = sentZ;
+        out(new ClientboundPacket.SetCamera(999));
+        sync();
+        in(new ServerboundPacket.ClientTickEnd()); // not controlled camera: sendPosition() does not run
+        out(new ClientboundPacket.SetCamera(SELF));
+        sync();
+
+        teleport(landX, landY, landZ, 0.0F, 0.0F);
+        int tpStart = ticks.size();
+        ticks(2, NONE, 0.0F);
+        assertEquals("anchored: teleported", ticks.getLast().reason(), String.valueOf(ticks.subList(tpStart, ticks.size())));
+        int walkStart = ticks.size();
+        ticks(4, FORWARD, 0.0F);
+        assertTrue(ticks.subList(walkStart, ticks.size()).stream().allMatch(t -> t.outcome() == MovementTracker.Outcome.EXPLAINED),
+                String.valueOf(ticks.subList(walkStart, ticks.size())));
+        assertEquals(0, count(MovementTracker.Outcome.UNEXPLAINED), String.valueOf(ticks));
+        assertEquals(List.of(), evidence);
+        tick(FORWARD, 0.0F, 0.0F, new Vec3d(0.0, 0.25, 0.0));
+        assertTrue(count(MovementTracker.Outcome.UNEXPLAINED) >= 1, String.valueOf(ticks.subList(walkStart, ticks.size())));
+    }
 }

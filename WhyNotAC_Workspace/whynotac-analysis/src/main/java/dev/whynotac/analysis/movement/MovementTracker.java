@@ -374,6 +374,18 @@ public final class MovementTracker {
     private float baseOnFootXRot;
     private boolean baseOnFootRotKnown = true;
     /**
+     * The eight {@code LocalPlayer.sendPosition} fields ({@code xLast}, {@code yLast}, {@code zLast}, {@code yRotLast},
+     * {@code xRotLast}, {@code lastOnGround}, {@code lastHorizontalCollision}, {@code positionReminder}; 1.21.11
+     * {@code LocalPlayer.sendPosition} / {@code LocalPlayer.<init>}). Read and written only when on foot, loaded, and
+     * {@code isControlledCamera()}, never while riding or on a teleport reply; reset to zeros on {@code Login} and
+     * {@code Respawn} (both construct a new {@code LocalPlayer}). Null when not known with certainty.
+     */
+    private record OnFootSent(double x, double y, double z, float yRot, float xRot, boolean onGround, boolean horizontalCollision,
+            int positionReminder) {
+        static final OnFootSent FRESH = new OnFootSent(0.0, 0.0, 0.0, 0.0F, 0.0F, false, false, 0);
+    }
+    private OnFootSent baseOnFootSent = OnFootSent.FRESH;
+    /**
      * The run anchor's record ({@link #runAnchor}): the positions the client sent at the ends of its last steady ticks
      * (oldest first, at most {@link #RUN_MAX_TICKS} + 1), and the keys, rotation and sprinting they all had.
      */
@@ -542,6 +554,7 @@ public final class MovementTracker {
                 vehicleMoves.clear();
                 clearTeleportAnchor();
                 baseOnFootRotKnown = false;
+                baseOnFootSent = null;
                 teamChange(gap.sequence(), ClientTeams.LOST); // until a login
                 baseReliable = false; // until a new player, what the server knows for certain may be wrong
                 if (!sharedLedger) {
@@ -624,6 +637,7 @@ public final class MovementTracker {
             baseReliable = false;
             clearTeleportAnchor();
             baseOnFootRotKnown = false;
+            baseOnFootSent = null;
             pending.remove(0);
             queueBase++;
             baseApplied = Math.max(baseApplied, queueBase);
@@ -749,6 +763,7 @@ public final class MovementTracker {
         sentUnsure = true;
         clearTeleportAnchor();
         baseOnFootRotKnown = false;
+        baseOnFootSent = null;
     }
 
     // --- teams ------------------------------------------------------------------------------------------------------
@@ -1069,6 +1084,7 @@ public final class MovementTracker {
         } else if (!tickCertainlyRiding && in.move != null && in.move.hasRotation()) {
             baseOnFootRotKnown = false;
         }
+        updateBaseOnFootSent(in, w);
         unresolvedUses(in);
         settleBookkeeping(number, end, in);
         base = base.withBorder(base.border().ticked(entities.lastTickRanNormally()));
@@ -3027,7 +3043,7 @@ public final class MovementTracker {
                 since = end.sequence();
                 return new Tick(number, end.sequence(), end.nanoTime(), Outcome.UNTRACKED, "anchored: dismounted", hypotheses.size(), since, null, null);
             }
-            if (in.move != null) {
+            if (in.move != null || tickCertainlyOnFoot && base.ticking()) {
                 dismountTeleport = null;
                 dismountAccepted = false;
                 dismountTeleportFallClean = false;
@@ -3212,6 +3228,7 @@ public final class MovementTracker {
                 baseOnFootYRot = 0.0F;
                 baseOnFootXRot = 0.0F;
                 baseOnFootRotKnown = true;
+                baseOnFootSent = OnFootSent.FRESH;
                 clearTeleportAnchor();
             } else if (packet instanceof ClientboundPacket.PlayerPosition teleport) {
                 if (b.self().vehicle() == -1 && isAbsoluteZeroDeltaTeleport(teleport)) {
@@ -3225,6 +3242,9 @@ public final class MovementTracker {
             } else if (clearsTeleportAnchor(packet, b.self().vehicle())
                     && !(pendingTeleport != null && tpStage1 == null && settledByFirstTick(packet))) {
                 clearTeleportAnchor();
+            }
+            if (packet instanceof ClientboundPacket.Untranslatable) {
+                baseOnFootSent = null;
             }
             if (newPlayer) {
                 fresh = b; // as it was right after its packet: the tick applies the rest to it
@@ -3343,10 +3363,10 @@ public final class MovementTracker {
     private TpStage1 tryTeleportStage1(long number, ClientboundPacket.PlayerPosition tp, long tpSeq, TickInput in, long[] w, ClientWorld world,
             ClientEntities entities, Hypothesis.Sent sentBefore) {
         ServerboundPacket.MovePlayer move = in.move;
-        if (move == null || !move.hasPosition() || !tickCertainlyOnFoot || !base.ticking() || w[0] != w[1]
+        if (!tickCertainlyOnFoot || !base.ticking() || w[0] != w[1]
                 || base.outOfScope() != null || base.spinAttack() || in.unmodelled != null || !in.blockUses.isEmpty()
                 || !in.itemActions.isEmpty() || in.abilities > 0 || in.attacks > 0 || in.stabs > 0 || in.interactions > 0
-                || in.moves != 1 || in.inputs > 1 || in.sprints > 1 || in.glideStarts > 0
+                || in.moves > 1 || in.inputs > 1 || in.sprints > 1 || in.glideStarts > 0
                 || baseMayGlide || lastGlideStart != Long.MIN_VALUE && lastBaseFlags < lastGlideStart
                 || spinMayRun > 0 || sentUnsure || !base.speed().sprintLayoutCanonical() || baseSent.sprinting()) {
             return null;
@@ -3358,15 +3378,50 @@ public final class MovementTracker {
         double tx = tp.position().x();
         double ty = tp.position().y();
         double tz = tp.position().z();
-        if (move.x() != tx || move.y() != ty || move.z() != tz || move.onGround() || move.horizontalCollision()) {
-            return null;
-        }
-        if (!move.hasRotation() && !baseOnFootRotKnown) {
-            return null;
-        }
-        float yRot = move.hasRotation() ? move.yaw() : baseOnFootYRot;
-        float xRot = move.hasRotation() ? move.pitch() : baseOnFootXRot;
-        if (!Float.isFinite(yRot) || !Float.isFinite(xRot)) {
+        float yRot;
+        float xRot;
+        Hypothesis.Sent sentAfterTick1;
+        if (move != null && move.hasPosition()) {
+            if (move.x() != tx || move.y() != ty || move.z() != tz || move.onGround() || move.horizontalCollision()) {
+                return null;
+            }
+            if (!move.hasRotation() && baseOnFootSent == null && !baseOnFootRotKnown) {
+                return null;
+            }
+            yRot = move.hasRotation() ? move.yaw() : baseOnFootSent != null ? baseOnFootSent.yRot() : baseOnFootYRot;
+            xRot = move.hasRotation() ? move.pitch() : baseOnFootSent != null ? baseOnFootSent.xRot() : baseOnFootXRot;
+            if (!Float.isFinite(yRot) || !Float.isFinite(xRot)) {
+                return null;
+            }
+            sentAfterTick1 = new Hypothesis.Sent(tx, ty, tz, yRot, xRot, false, false, 0, false, PlayerState.Keys.NONE);
+        } else if (baseOnFootSent != null) {
+            double dx = tx - baseOnFootSent.x();
+            double dy = ty - baseOnFootSent.y();
+            double dz = tz - baseOnFootSent.z();
+            boolean expectPos = VanillaMath.lengthSquared(dx, dy, dz) > SEND_THRESHOLD_SQR
+                    || baseOnFootSent.positionReminder() + 1 >= 20;
+            if (expectPos) {
+                return null;
+            }
+            boolean expectRot = move != null && move.hasRotation();
+            boolean expectFlags = baseOnFootSent.onGround() || baseOnFootSent.horizontalCollision();
+            ServerboundPacket.MovePlayer.Shape expected = expectRot ? ServerboundPacket.MovePlayer.Shape.ROT
+                    : expectFlags ? ServerboundPacket.MovePlayer.Shape.STATUS_ONLY : null;
+            if (expected != (move == null ? null : move.shape())) {
+                return null;
+            }
+            if (move != null && (move.onGround() || move.horizontalCollision())) {
+                return null;
+            }
+            yRot = expectRot ? move.yaw() : baseOnFootSent.yRot();
+            xRot = expectRot ? move.pitch() : baseOnFootSent.xRot();
+            if (!Float.isFinite(yRot) || !Float.isFinite(xRot)
+                    || expectRot && yRot == baseOnFootSent.yRot() && xRot == baseOnFootSent.xRot()) {
+                return null;
+            }
+            sentAfterTick1 = new Hypothesis.Sent(baseOnFootSent.x(), baseOnFootSent.y(), baseOnFootSent.z(),
+                    yRot, xRot, false, false, baseOnFootSent.positionReminder() + 1, false, PlayerState.Keys.NONE);
+        } else {
             return null;
         }
         Box box = PlayerState.Pose.STANDING.box(tx, ty, tz);
@@ -3387,7 +3442,6 @@ public final class MovementTracker {
         } catch (Colliders.Unknown | Lose e) {
             return null;
         }
-        Hypothesis.Sent sentAfterTick1 = new Hypothesis.Sent(tx, ty, tz, yRot, xRot, false, false, 0, false, PlayerState.Keys.NONE);
         return new TpStage1(number, tpSeq, tx, ty, tz, sentBefore.input().shift(), sentAfterTick1);
     }
 
@@ -3782,16 +3836,25 @@ public final class MovementTracker {
         }
         float yaw = tp.relatives().contains(RelativeFlag.Y_ROT) ? sentBefore.yRot() + tp.yaw() : tp.yaw();
         float pitch = tp.relatives().contains(RelativeFlag.X_ROT) ? sentBefore.xRot() + tp.pitch() : tp.pitch();
-        // A passenger's tick sends its rotation without taking it as the last one sent (LocalPlayer.tick, decompiled 1.21.11:
-        // only sendPosition sets yRotLast and the rest), so the client compares its first rotation on foot with the one it
-        // last sent on foot. What else it last sent on foot (position, flags, reminder) decides only whether this tick sends
-        // a position: when it does, the hypotheses that foresaw it are the ones kept, and both sides set all of it from it.
+        // A passenger's tick sends its rotation without touching LocalPlayer.sendPosition()'s eight fields (1.21.11
+        // LocalPlayer.tick: only the non-passenger branch calls sendPosition), so the first tick on foot compares against
+        // what sendPosition() last wrote on foot. When baseOnFootSent is known, all eight fields — including
+        // positionReminder and xLast/yLast/zLast — are exact, so non-positional packets (Rot, StatusOnly, or none when
+        // landing back on xLast/yLast/zLast) anchor cleanly too.
         ServerboundPacket.MovePlayer move = in.move;
-        if (!baseOnFootRotKnown || move == null || !move.hasPosition()) {
+        Hypothesis.Sent startSent;
+        if (baseOnFootSent != null) {
+            startSent = new Hypothesis.Sent(baseOnFootSent.x(), baseOnFootSent.y(), baseOnFootSent.z(),
+                    baseOnFootSent.yRot(), baseOnFootSent.xRot(), baseOnFootSent.onGround(),
+                    baseOnFootSent.horizontalCollision(), baseOnFootSent.positionReminder(),
+                    sentBefore.sprinting(), sentBefore.input());
+        } else if (baseOnFootRotKnown && move != null && move.hasPosition()) {
+            startSent = new Hypothesis.Sent(sentBefore.x(), sentBefore.y(), sentBefore.z(), baseOnFootYRot, baseOnFootXRot,
+                    sentBefore.onGround(), sentBefore.horizontalCollision(), sentBefore.positionReminder(),
+                    sentBefore.sprinting(), sentBefore.input());
+        } else {
             return null;
         }
-        Hypothesis.Sent startSent = new Hypothesis.Sent(sentBefore.x(), sentBefore.y(), sentBefore.z(), baseOnFootYRot, baseOnFootXRot,
-                sentBefore.onGround(), sentBefore.horizontalCollision(), sentBefore.positionReminder(), sentBefore.sprinting(), sentBefore.input());
         List<Vec3d> deltas = dismountDeltas(number, tp);
         if (deltas == null) {
             return null;
@@ -3875,6 +3938,81 @@ public final class MovementTracker {
                 rotation ? move.yaw() : s.yRot(), rotation ? move.pitch() : s.xRot(), move != null ? move.onGround() : s.onGround(),
                 move != null ? move.horizontalCollision() : s.horizontalCollision(), position ? 0 : s.positionReminder() + 1, sprinting, keys);
         base = base.afterFirstTick().tickCooldowns();
+    }
+
+    /**
+     * Advances {@link #baseOnFootSent} by one tick according to 1.21.11 {@code LocalPlayer.tick()} and
+     * {@code LocalPlayer.sendPosition()}: untouched while unloaded, riding, or not {@code isControlledCamera()}; updated
+     * identically to {@code sendPosition()} on a clean on-foot tick; cleared whenever ambiguity or an unexpected packet
+     * leaves any of the eight fields uncertain.
+     */
+    private void updateBaseOnFootSent(TickInput in, long[] w) {
+        for (long i = w[0]; i < w[1]; i++) {
+            ClientboundPacket p = pendingAt(i).packet();
+            if (p instanceof ClientboundPacket.Login || p instanceof ClientboundPacket.Respawn
+                    || p instanceof ClientboundPacket.SetCamera || p instanceof ClientboundPacket.Untranslatable) {
+                baseOnFootSent = null;
+                return;
+            }
+        }
+        if (!base.ticking()) {
+            if (in.move != null) {
+                baseOnFootSent = null;
+            }
+            return;
+        }
+        if (tickCertainlyRiding) {
+            return;
+        }
+        if (!tickCertainlyOnFoot) {
+            baseOnFootSent = null;
+            return;
+        }
+        if (!base.camera()) {
+            if (in.move != null) {
+                baseOnFootSent = null;
+            }
+            return;
+        }
+        if (sentUnsure || sentUnsureBefore || in.moves > 1) {
+            baseOnFootSent = null;
+            return;
+        }
+        ServerboundPacket.MovePlayer move = in.move;
+        if (move != null) {
+            if (move.hasPosition() && (!Double.isFinite(move.x()) || !Double.isFinite(move.y()) || !Double.isFinite(move.z()))
+                    || move.hasRotation() && (!Float.isFinite(move.yaw()) || !Float.isFinite(move.pitch()))) {
+                baseOnFootSent = null;
+                return;
+            }
+            if (move.hasPosition() && move.hasRotation()) {
+                baseOnFootSent = new OnFootSent(move.x(), move.y(), move.z(), move.yaw(), move.pitch(),
+                        move.onGround(), move.horizontalCollision(), 0);
+                return;
+            }
+        }
+        if (baseOnFootSent == null) {
+            return;
+        }
+        boolean hasPos = move != null && move.hasPosition();
+        if (!hasPos && baseOnFootSent.positionReminder() + 1 >= 20) {
+            baseOnFootSent = null; // a vanilla client always sends a position when positionReminder reaches 20
+            return;
+        }
+        if (move == null) {
+            baseOnFootSent = new OnFootSent(baseOnFootSent.x(), baseOnFootSent.y(), baseOnFootSent.z(),
+                    baseOnFootSent.yRot(), baseOnFootSent.xRot(), baseOnFootSent.onGround(),
+                    baseOnFootSent.horizontalCollision(), baseOnFootSent.positionReminder() + 1);
+        } else {
+            baseOnFootSent = new OnFootSent(
+                    hasPos ? move.x() : baseOnFootSent.x(),
+                    hasPos ? move.y() : baseOnFootSent.y(),
+                    hasPos ? move.z() : baseOnFootSent.z(),
+                    move.hasRotation() ? move.yaw() : baseOnFootSent.yRot(),
+                    move.hasRotation() ? move.pitch() : baseOnFootSent.xRot(),
+                    move.onGround(), move.horizontalCollision(),
+                    hasPos ? 0 : baseOnFootSent.positionReminder() + 1);
+        }
     }
 
     /** The base's view of a packet: as {@link #apply}, without a physics state (only what does not depend on it). */

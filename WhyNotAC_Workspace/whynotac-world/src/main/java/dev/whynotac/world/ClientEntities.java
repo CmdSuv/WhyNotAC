@@ -133,6 +133,16 @@ public final class ClientEntities {
     private static final Set<String> SADDLED = Set.of("minecraft:horse", "minecraft:donkey", "minecraft:mule", "minecraft:skeleton_horse",
             "minecraft:zombie_horse", "minecraft:camel", "minecraft:camel_husk", "minecraft:llama", "minecraft:trader_llama", "minecraft:nautilus",
             "minecraft:zombie_nautilus", PIG, STRIDER);
+    /**
+     * Living mount types whose {@code getControllingPassenger()} (1.21.11 bytecode: {@code AbstractHorse.dl},
+     * {@code AbstractNautilus.dl}, {@code HappyGhast.dl}) depends only on their own passenger/equipment/data (not the
+     * rider's held item): while controlled at the end of the last tick ({@code vehicleSentAtTick != null}) and with no
+     * saddle/harness removal or {@code HappyGhast.STAYS_STILL} since, {@code isLocalInstanceAuthoritative()} stays true
+     * across {@code handleMoveEntity} and {@code handleEntityPositionSync}.
+     */
+    private static final Set<String> AUTHORITATIVE_LIVING_MOUNTS = Set.of("minecraft:horse", "minecraft:donkey", "minecraft:mule",
+            "minecraft:skeleton_horse", "minecraft:zombie_horse", "minecraft:camel", "minecraft:camel_husk",
+            "minecraft:nautilus", "minecraft:zombie_nautilus", ClientMotion.HAPPY_GHAST);
     public static final String HAPPY_GHAST = ClientMotion.HAPPY_GHAST;
     /** The nautilus and the zombie nautilus ({@code AbstractNautilus}). */
     public static final Set<String> NAUTILUSES = ClientMotion.NAUTILUSES;
@@ -1409,12 +1419,19 @@ public final class ClientEntities {
     // --- one candidate: ops -----------------------------------------------------------------------------------
 
     private void apply(Op op, State s, List<State> out) {
+        boolean authoritativeMountMove = (op instanceof Op.Move || op instanceof Op.Sync)
+                && s.type != null
+                && (ClientMotion.interpolatesOnly(s.type)
+                        || s.present && !s.lostAll && s.lostPosition && s.rideLost && s.vehicle == NONE
+                                && s.controlledFrom < ticksEnded && vehicleSentAtTick != null && s.controlItem == 1
+                                && AUTHORITATIVE_LIVING_MOUNTS.contains(s.type));
         if (s.selfControls && (op instanceof Op.Teleport || op instanceof Op.Vehicle
-                || (op instanceof Op.Move || op instanceof Op.Sync) && (s.type == null || !ClientMotion.interpolatesOnly(s.type)))) {
+                || (op instanceof Op.Move || op instanceof Op.Sync) && !authoritativeMountMove)) {
             // it may have moved since the last tick's MoveVehicle (one the client did not control takes them). A boat's
-            // first passenger controls it (AbstractBoat.getControllingPassenger), so while that is the client's own player
-            // handleMoveEntity and handleEntityPositionSync only set its position codec's base (isLocalInstanceAuthoritative,
-            // 1.21.11 client bytecode); handleTeleportEntity moves it all the same
+            // first passenger controls it (AbstractBoat.getControllingPassenger), and an equipped horse/camel/nautilus/
+            // happy ghast that sent MoveVehicle at the last tick still has isLocalInstanceAuthoritative() true until
+            // dismount, unequip, or staysStill, so handleMoveEntity and handleEntityPositionSync only update its
+            // VecDeltaCodec base (1.21.11 client bytecode); handleTeleportEntity moves it all the same
             s.controlledFrom = ticksEnded;
             if (s.present && !s.lostAll && !s.lostPosition) {
                 // followed while the client does not control it (uncontrolled): whether it does as it handles this one is not known
@@ -1548,8 +1565,13 @@ public final class ClientEntities {
                     if (data.noGravity() != NONE) {
                         s.noGravity = data.noGravity() == 1;
                     }
-                    if (data.horseFlags() != NONE && s.horse != null) {
-                        s.horse = s.horse.withFlags(data.horseFlags());
+                    if (data.horseFlags() != NONE) {
+                        if (s.selfControls && HAPPY_GHAST.equals(s.type) && data.horseFlags() != 0) {
+                            s.controlledFrom = ticksEnded; // HappyGhast.STAYS_STILL ends client authority
+                        }
+                        if (s.horse != null) {
+                            s.horse = s.horse.withFlags(data.horseFlags());
+                        }
                     }
                     if (data.mobFlags() != NONE && s.horse != null) {
                         s.horse = s.horse.withMobFlags(data.mobFlags());
@@ -1616,6 +1638,9 @@ public final class ClientEntities {
             }
             case Op.Saddle saddle -> {
                 if (s.present && !s.lostAll) {
+                    if (s.selfControls && saddle.saddle() != 1) {
+                        s.controlledFrom = ticksEnded; // removing saddle/harness ends client authority
+                    }
                     s.controlItem = saddle.saddle();
                     if (s.horse != null) {
                         s.horse = s.horse.withSaddle(saddle.saddle());
