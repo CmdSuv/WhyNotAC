@@ -14,8 +14,8 @@ public final class FalseBanBudget {
 
     private record Incident(String caseId, String reason, long epochMillis) {}
 
-    private final int maxBudgetPerWindow;
-    private final long windowMillis;
+    private int maxBudgetPerWindow;
+    private long windowMillis;
     private final ArrayDeque<Incident> incidents = new ArrayDeque<>();
     private long totalAutoBansIssued;
     private boolean locked;
@@ -31,6 +31,22 @@ public final class FalseBanBudget {
         this.maxBudgetPerWindow = maxBudgetPerWindow;
         this.windowMillis = windowMillis;
         if (maxBudgetPerWindow == 0) {
+            this.locked = true;
+            this.lockReason = "false-ban budget set to 0 (automatic temp-bans locked)";
+        }
+    }
+
+    /** Updates the false-ban budget limits on hot config reload (never unlocks an already-locked ledger). */
+    public synchronized void updateLimits(int maxBudgetPerWindow, long windowMillis) {
+        if (maxBudgetPerWindow < 0) {
+            throw new IllegalArgumentException("maxBudgetPerWindow must be >= 0");
+        }
+        if (windowMillis < 1_000L) {
+            throw new IllegalArgumentException("windowMillis must be >= 1000 ms");
+        }
+        this.maxBudgetPerWindow = maxBudgetPerWindow;
+        this.windowMillis = windowMillis;
+        if (maxBudgetPerWindow == 0 && !locked) {
             this.locked = true;
             this.lockReason = "false-ban budget set to 0 (automatic temp-bans locked)";
         }

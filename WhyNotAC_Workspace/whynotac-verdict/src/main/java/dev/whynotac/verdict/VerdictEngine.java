@@ -59,6 +59,7 @@ public final class VerdictEngine implements EvidenceSink, AutoCloseable {
     private static final double REVIEW_WEIGHT_DESIGN_STATISTIC = 0.25;
     private static final double REVIEW_WEIGHT_NOMINAL_STATISTIC = 0.15;
     private static final double REVIEW_WEIGHT_CONTEXT = 0.05;
+    private static final double ADVANTAGE_GROUP_RETENTION_FLOOR = 0.1;
     private static final int MAX_RECONNECT_SUBJECTS = 10_000;
 
     private static final class SessionState {
@@ -115,6 +116,8 @@ public final class VerdictEngine implements EvidenceSink, AutoCloseable {
     public void updateConfig(VerdictConfig newConfig) {
         VerdictConfig checked = Objects.requireNonNull(newConfig, "newConfig");
         this.config = checked;
+        this.circuitBreaker.updateMaxUniqueSubjectsPerMinute(checked.maxUniquePenalizedPlayersPerMinute());
+        this.falseBanBudget.updateLimits(checked.maxFalseBanBudgetPerWindow(), checked.falseBanBudgetWindowMillis());
         this.banWaveQueue.updateConfig(checked);
     }
 
@@ -194,19 +197,20 @@ public final class VerdictEngine implements EvidenceSink, AutoCloseable {
             }
             decay(state, evidence.toNanoTime(), config.correlationHalfLifeNanos());
             double weight = enforcementWeight(evidenceClass);
-            if (weight > 0.0) {
+            if (effectiveLifecycle == Lifecycle.ARMED && weight > 0.0) {
                 double cap = weight * config.sameGroupCapMultiplier();
                 double current = state.groupScores.getOrDefault(group, 0.0);
                 state.groupScores.put(group, Math.min(cap, current + weight));
                 if (evidenceClass == EvidenceClass.ADVANTAGE_PROOF) {
                     state.advantageProofGroups.add(group);
                 }
+                state.corroboratingFingerprints.add(evidence.fingerprint());
+                while (state.corroboratingFingerprints.size() > 32) {
+                    state.corroboratingFingerprints.removeFirst();
+                }
             } else {
-                state.reviewPriorityScore += reviewWeight(evidenceClass);
-            }
-            state.corroboratingFingerprints.add(evidence.fingerprint());
-            while (state.corroboratingFingerprints.size() > 32) {
-                state.corroboratingFingerprints.removeFirst();
+                // SHADOW checks and non-deterministic classes never contribute to enforcement correlation (docs/POLICY.md).
+                state.reviewPriorityScore += weight > 0.0 ? REVIEW_WEIGHT_DESIGN_STATISTIC : reviewWeight(evidenceClass);
             }
 
             correlatedScore = 0.0;
@@ -222,7 +226,9 @@ public final class VerdictEngine implements EvidenceSink, AutoCloseable {
             if (groupNames.isEmpty()) {
                 groupNames.add(group.id());
             }
-            fingerprintsSnapshot = List.copyOf(state.corroboratingFingerprints);
+            fingerprintsSnapshot = state.corroboratingFingerprints.isEmpty()
+                    ? List.of(evidence.fingerprint())
+                    : List.copyOf(state.corroboratingFingerprints);
             if (authenticatedUuid != null) {
                 saveReconnectSnapshot(authenticatedUuid, new SubjectCorrelationSnapshot(
                         new EnumMap<>(state.groupScores),
@@ -242,6 +248,7 @@ public final class VerdictEngine implements EvidenceSink, AutoCloseable {
         VerificationStatus verificationStatus = VerificationStatus.NOT_NEEDED;
         String verificationDetails = "";
         boolean pendingAsyncTempBanVerification = false;
+        boolean claimedSyncBanSlot = false;
         boolean newlyEnforced = false;
 
         if (effectiveLifecycle == Lifecycle.ARMED && !suppressed) {
@@ -272,12 +279,20 @@ public final class VerdictEngine implements EvidenceSink, AutoCloseable {
                         && ActionPolicy.enabled(evidenceClass, Action.TEMP_BAN, identity, effectiveLifecycle, true)) {
                     boolean hasMultipleAdvantageGroups = distinctAdvantageGroups >= 2;
                     if (!config.requireCorroborationForTempBan() || hasMultipleAdvantageGroups) {
-                        chosen = Action.TEMP_BAN;
-                        newlyEnforced = true;
-                        verificationStatus = VerificationStatus.NOT_NEEDED;
-                        verificationDetails = hasMultipleAdvantageGroups
-                                ? "corroborated by " + distinctAdvantageGroups + " independent P-A groups"
-                                : "corroboration waived by config";
+                        synchronized (state) {
+                            if (!state.banDispatchedOrPending) {
+                                state.banDispatchedOrPending = true;
+                                claimedSyncBanSlot = true;
+                            }
+                        }
+                        if (claimedSyncBanSlot) {
+                            chosen = Action.TEMP_BAN;
+                            newlyEnforced = true;
+                            verificationStatus = VerificationStatus.NOT_NEEDED;
+                            verificationDetails = hasMultipleAdvantageGroups
+                                    ? "corroborated by " + distinctAdvantageGroups + " independent P-A groups"
+                                    : "corroboration waived by config";
+                        }
                     } else if (config.secondVerifierEnabled()) {
                         synchronized (state) {
                             if (!state.banDispatchedOrPending) {
@@ -300,6 +315,12 @@ public final class VerdictEngine implements EvidenceSink, AutoCloseable {
                 mitigation = MitigationKind.NONE;
                 effectiveLifecycle = Lifecycle.SHADOW;
                 permitted = permittedActions(evidenceClass, identity, Lifecycle.SHADOW);
+                if (claimedSyncBanSlot) {
+                    synchronized (state) {
+                        state.banDispatchedOrPending = false;
+                    }
+                    claimedSyncBanSlot = false;
+                }
                 if (pendingAsyncTempBanVerification) {
                     pendingAsyncTempBanVerification = false;
                     verificationStatus = VerificationStatus.NOT_NEEDED;
@@ -544,6 +565,8 @@ public final class VerdictEngine implements EvidenceSink, AutoCloseable {
             long dt = eventNanos - state.lastNanoTime;
             double factor = Math.pow(0.5, (double) dt / halfLifeNanos);
             state.groupScores.replaceAll((g, score) -> score * factor);
+            state.groupScores.entrySet().removeIf(entry -> entry.getValue() < 1e-9);
+            state.advantageProofGroups.removeIf(g -> state.groupScores.getOrDefault(g, 0.0) < ADVANTAGE_GROUP_RETENTION_FLOOR);
             state.reviewPriorityScore *= factor;
         }
         if (state.lastNanoTime == Long.MIN_VALUE || eventNanos > state.lastNanoTime) {

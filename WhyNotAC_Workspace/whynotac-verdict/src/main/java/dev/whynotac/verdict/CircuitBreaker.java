@@ -18,7 +18,7 @@ public final class CircuitBreaker {
 
     private record Entry(String subjectKey, long epochMillis) {}
 
-    private final int maxUniqueSubjectsPerMinute;
+    private int maxUniqueSubjectsPerMinute;
     private final ArrayDeque<Entry> window = new ArrayDeque<>();
     private final Map<String, Integer> activeCounts = new HashMap<>();
 
@@ -28,6 +28,14 @@ public final class CircuitBreaker {
     private long trippedAtEpochMillis;
 
     public CircuitBreaker(int maxUniqueSubjectsPerMinute) {
+        if (maxUniqueSubjectsPerMinute < 1) {
+            throw new IllegalArgumentException("maxUniqueSubjectsPerMinute must be >= 1");
+        }
+        this.maxUniqueSubjectsPerMinute = maxUniqueSubjectsPerMinute;
+    }
+
+    /** Updates the per-minute unique enforced subject threshold (used on hot config reload). */
+    public synchronized void updateMaxUniqueSubjectsPerMinute(int maxUniqueSubjectsPerMinute) {
         if (maxUniqueSubjectsPerMinute < 1) {
             throw new IllegalArgumentException("maxUniqueSubjectsPerMinute must be >= 1");
         }

@@ -250,4 +250,115 @@ class VerdictPolicyTest {
             assertTrue(java.nio.file.Files.isRegularFile(journal));
         }
     }
+
+    @Test
+    void shadowCheckEvidenceNeverPollutesArmedCorrelationOrAdvantageGroups() {
+        VerdictConfig cfg = VerdictConfig.builder()
+                .armedChecks(Set.of("attack-reach")) // movement remains SHADOW
+                .mitigationsEnabled(true)
+                .autoKickEnabled(true)
+                .autoBanEnabled(true)
+                .secondVerifierEnabled(false)
+                .requireCorroborationForTempBan(true)
+                .minScoreForKick(1.5)
+                .build();
+        try (VerdictEngine engine = new VerdictEngine(cfg, SecondVerifier.ReplaySource.none())) {
+            List<VerdictCase> cases = new ArrayList<>();
+            AtomicInteger kicks = new AtomicInteger();
+            AtomicInteger bans = new AtomicInteger();
+            engine.addCaseListener(cases::add);
+            engine.addEnforcementListener(new VerdictEngine.EnforcementListener() {
+                @Override public void kick(VerdictDecision decision) { kicks.incrementAndGet(); }
+                @Override public void tempBan(VerdictDecision decision) { bans.incrementAndGet(); }
+            });
+            SessionRegistry registry = new SessionRegistry(Runnable::run, 1, (s, e, err) -> {});
+            PlayerSession session = registry.openReplay("shadow-isolation");
+
+            // Multiple SHADOW findings in movement must not raise enforcement score or advantage groups
+            engine.accept(session, ev("movement", EvidenceClass.ADVANTAGE_PROOF, IdentityTier.AUTHENTICATED, 1_000L));
+            engine.accept(session, ev("movement", EvidenceClass.ADVANTAGE_PROOF, IdentityTier.AUTHENTICATED, 2_000L));
+            // Single ARMED finding in attack-reach must see only its own score (1.0 < 1.5 kick) and 1 P-A group (no ban)
+            engine.accept(session, ev("attack-reach", EvidenceClass.ADVANTAGE_PROOF, IdentityTier.AUTHENTICATED, 3_000L));
+
+            assertEquals(0, kicks.get(), "SHADOW evidence must not push ARMED checks over kick threshold");
+            assertEquals(0, bans.get(), "SHADOW P-A group must not corroborate ARMED P-A into TEMP_BAN");
+            VerdictCase armedCase = cases.getLast();
+            assertEquals(1.0, armedCase.correlatedEnforcementScore(), 1e-9);
+            assertEquals(1, armedCase.independentAdvantageGroups());
+        }
+    }
+
+    @Test
+    void decayedAdvantageProofGroupDoesNotCorroborateMuchLaterFinding() {
+        long halfLife = 1_000_000_000L; // 1 s
+        VerdictConfig cfg = VerdictConfig.builder()
+                .armedChecks(Set.of("attack-reach", "movement"))
+                .autoBanEnabled(true)
+                .secondVerifierEnabled(false)
+                .requireCorroborationForTempBan(true)
+                .correlationHalfLifeNanos(halfLife)
+                .build();
+        try (VerdictEngine engine = new VerdictEngine(cfg, SecondVerifier.ReplaySource.none())) {
+            List<VerdictCase> cases = new ArrayList<>();
+            AtomicInteger bans = new AtomicInteger();
+            engine.addCaseListener(cases::add);
+            engine.addEnforcementListener(new VerdictEngine.EnforcementListener() {
+                @Override public void tempBan(VerdictDecision decision) { bans.incrementAndGet(); }
+            });
+            SessionRegistry registry = new SessionRegistry(Runnable::run, 1, (s, e, err) -> {});
+            PlayerSession session = registry.openReplay("decay-pa");
+
+            engine.accept(session, ev("attack-reach", EvidenceClass.ADVANTAGE_PROOF, IdentityTier.AUTHENTICATED, 1_000_000_000L));
+            // 20 half-lives later, the first group has decayed to ~1e-6 and must no longer count as a corroborating P-A group
+            engine.accept(session, ev("movement", EvidenceClass.ADVANTAGE_PROOF, IdentityTier.AUTHENTICATED, 21_000_000_000L));
+
+            assertEquals(0, bans.get(), "Fully decayed P-A group must not corroborate a later finding");
+            assertEquals(1, cases.getLast().independentAdvantageGroups());
+        }
+    }
+
+    @Test
+    void multiGroupAutoTempBanDispatchesOnlyOnceWhileWavePending() {
+        VerdictConfig cfg = VerdictConfig.builder()
+                .armedChecks(Set.of("attack-reach", "movement"))
+                .autoBanEnabled(true)
+                .banWaveDelayMillis(5_000L)
+                .secondVerifierEnabled(false)
+                .requireCorroborationForTempBan(true)
+                .build();
+        try (VerdictEngine engine = new VerdictEngine(cfg, SecondVerifier.ReplaySource.none())) {
+            SessionRegistry registry = new SessionRegistry(Runnable::run, 16, (s, e, err) -> {});
+            PlayerSession session = registry.open("dedup-ban");
+            session.bind(new java.util.UUID(42L, 42L), "DedupCheater", 1, 1_000L);
+
+            engine.accept(session, ev("attack-reach", EvidenceClass.ADVANTAGE_PROOF, IdentityTier.AUTHENTICATED, 1_000L));
+            for (int i = 0; i < 5; i++) {
+                engine.accept(session, ev("movement", EvidenceClass.ADVANTAGE_PROOF, IdentityTier.AUTHENTICATED, 2_000L + i * 1_000L));
+            }
+            assertEquals(1, engine.banWaveQueue().pendingCount(), "Repeated P-A findings must not enqueue duplicate ban waves");
+        }
+    }
+
+    @Test
+    void updateConfigPropagatesCircuitBreakerAndFalseBanBudgetLimits() {
+        VerdictConfig initial = VerdictConfig.builder()
+                .maxUniquePenalizedPlayersPerMinute(5)
+                .maxFalseBanBudgetPerWindow(1)
+                .build();
+        try (VerdictEngine engine = new VerdictEngine(initial, SecondVerifier.ReplaySource.none())) {
+            VerdictConfig updated = VerdictConfig.builder()
+                    .maxUniquePenalizedPlayersPerMinute(2)
+                    .maxFalseBanBudgetPerWindow(3)
+                    .falseBanBudgetWindowMillis(120_000L)
+                    .build();
+            engine.updateConfig(updated);
+
+            long now = 10_000L;
+            assertEquals(3, engine.falseBanBudget().snapshot(now).budgetLimit());
+            assertFalse(engine.circuitBreaker().recordEnforcedSubject("p1", now));
+            assertFalse(engine.circuitBreaker().recordEnforcedSubject("p2", now));
+            assertTrue(engine.circuitBreaker().recordEnforcedSubject("p3", now),
+                    "Updated circuit breaker limit (2) must trip on the 3rd unique subject");
+        }
+    }
 }

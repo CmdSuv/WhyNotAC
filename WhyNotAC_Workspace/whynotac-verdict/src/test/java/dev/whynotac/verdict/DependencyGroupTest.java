@@ -92,7 +92,7 @@ class DependencyGroupTest {
     @Test
     void halfLifeDecayReducesOldViolationScoresOverTime() {
         VerdictConfig cfg = VerdictConfig.builder()
-                .armedChecks(Set.of("attack-reach"))
+                .armedChecks(Set.of("attack-reach", "movement"))
                 .correlationHalfLifeNanos(10_000_000_000L) // 10 s
                 .build();
         try (VerdictEngine engine = new VerdictEngine(cfg, SecondVerifier.ReplaySource.none())) {
