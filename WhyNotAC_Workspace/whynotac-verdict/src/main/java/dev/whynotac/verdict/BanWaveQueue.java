@@ -1,5 +1,7 @@
 package dev.whynotac.verdict;
 
+import dev.whynotac.analysis.evidence.Admissibility.IdentityTier;
+import dev.whynotac.analysis.evidence.EvidenceClass;
 import dev.whynotac.analysis.policy.ActionPolicy;
 import dev.whynotac.analysis.policy.ActionPolicy.Action;
 import dev.whynotac.analysis.policy.ActionPolicy.Lifecycle;
@@ -10,6 +12,8 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.StandardOpenOption;
+import java.security.SecureRandom;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Queue;
@@ -22,6 +26,7 @@ import java.util.concurrent.Executors;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.ScheduledFuture;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.Consumer;
 
@@ -44,6 +49,8 @@ public final class BanWaveQueue implements AutoCloseable {
             UUID playerId,
             String check,
             String certificateSha256,
+            EvidenceClass evidenceClass,
+            IdentityTier identity,
             long queuedAtMillis,
             long delayMillis,
             long remainingDelayMillis) {}
@@ -61,7 +68,7 @@ public final class BanWaveQueue implements AutoCloseable {
     private volatile Path journalFile;
 
     public BanWaveQueue(VerdictConfig config, CircuitBreaker circuitBreaker, FalseBanBudget falseBanBudget) {
-        this(config, circuitBreaker, falseBanBudget, 0xB417_4E12L);
+        this(config, circuitBreaker, falseBanBudget, new SecureRandom().nextLong());
     }
 
     BanWaveQueue(VerdictConfig config, CircuitBreaker circuitBreaker, FalseBanBudget falseBanBudget, long seed) {
@@ -88,19 +95,31 @@ public final class BanWaveQueue implements AutoCloseable {
         long delayMillis = computeJitteredDelay(baseDelay);
         pendingCount.incrementAndGet();
         appendJournalEntry("QUEUED", decision, delayMillis);
+        scheduleTracked(delayMillis, () -> executeIfSafe(decision, executor));
+    }
+
+    private void scheduleTracked(long delayMillis, Runnable task) {
+        AtomicBoolean done = new AtomicBoolean();
         ScheduledFuture<?>[] holder = new ScheduledFuture<?>[1];
         ScheduledFuture<?> future = scheduler.schedule(() -> {
             try {
-                executeIfSafe(decision, executor);
+                task.run();
             } finally {
+                done.set(true);
                 pendingCount.decrementAndGet();
-                if (holder[0] != null) {
-                    pendingFutures.remove(holder[0]);
+                ScheduledFuture<?> f = holder[0];
+                if (f != null) {
+                    pendingFutures.remove(f);
                 }
             }
         }, delayMillis, TimeUnit.MILLISECONDS);
         holder[0] = future;
-        pendingFutures.add(future);
+        if (!done.get()) {
+            pendingFutures.add(future);
+            if (done.get()) {
+                pendingFutures.remove(future);
+            }
+        }
     }
 
     /** Atomically updates the active verdict config so hot-reloads immediately govern pending waves. */
@@ -169,12 +188,15 @@ public final class BanWaveQueue implements AutoCloseable {
                 case "QUEUED" -> {
                     String check = readJsonString(line, "check");
                     String cert = readJsonString(line, "certificateSha256");
+                    EvidenceClass cls = parseEvidenceClass(readJsonString(line, "evidenceClass"));
+                    IdentityTier idTier = parseIdentityTier(readJsonString(line, "identity"));
                     long delayMs = Math.max(0L, readJsonLong(line, "delayMs", 0L));
                     if (caseId != null && !caseId.isEmpty() && playerId != null
                             && check != null && !check.isEmpty()
-                            && cert != null && cert.length() == 64) {
+                            && cert != null && isHex64(cert)
+                            && cls != null && idTier != null) {
                         long remaining = Math.max(50L, (ts + delayMs) - nowMillis);
-                        pendingByCase.put(caseId, new RecoveredEntry(caseId, playerId, check, cert, ts, delayMs, remaining));
+                        pendingByCase.put(caseId, new RecoveredEntry(caseId, playerId, check, cert, cls, idTier, ts, delayMs, remaining));
                     }
                 }
                 case "EXECUTED" -> {
@@ -205,21 +227,12 @@ public final class BanWaveQueue implements AutoCloseable {
             if (cutoff != null && entry.queuedAtMillis() <= cutoff) {
                 continue;
             }
+            if (!ActionPolicy.enabled(entry.evidenceClass(), Action.TEMP_BAN, entry.identity(), Lifecycle.ARMED, true)) {
+                continue;
+            }
             pendingCount.incrementAndGet();
             recovered++;
-            ScheduledFuture<?>[] holder = new ScheduledFuture<?>[1];
-            ScheduledFuture<?> future = scheduler.schedule(() -> {
-                try {
-                    executeRecoveredIfSafe(entry, executor);
-                } finally {
-                    pendingCount.decrementAndGet();
-                    if (holder[0] != null) {
-                        pendingFutures.remove(holder[0]);
-                    }
-                }
-            }, entry.remainingDelayMillis(), TimeUnit.MILLISECONDS);
-            holder[0] = future;
-            pendingFutures.add(future);
+            scheduleTracked(entry.remainingDelayMillis(), () -> executeRecoveredIfSafe(entry, executor));
         }
         return recovered;
     }
@@ -239,13 +252,41 @@ public final class BanWaveQueue implements AutoCloseable {
         if (!active.armedChecks().contains(entry.check())) {
             return;
         }
+        if (entry.evidenceClass() == null || entry.identity() == null
+                || !ActionPolicy.enabled(entry.evidenceClass(), Action.TEMP_BAN, entry.identity(), Lifecycle.ARMED, true)) {
+            return;
+        }
         falseBanBudget.recordAutoBanIssued();
         appendRawJournalLine("{\"timestampMs\":" + System.currentTimeMillis()
                 + ",\"state\":\"EXECUTED\",\"caseId\":\"" + escapeJson(entry.caseId())
                 + "\",\"playerId\":\"" + entry.playerId()
                 + "\",\"check\":\"" + escapeJson(entry.check())
+                + "\",\"evidenceClass\":\"" + entry.evidenceClass().name()
+                + "\",\"identity\":\"" + entry.identity().name()
                 + "\",\"delayMs\":0,\"certificateSha256\":\"" + escapeJson(entry.certificateSha256()) + "\"}\n");
         executor.accept(entry);
+    }
+
+    private static EvidenceClass parseEvidenceClass(String raw) {
+        if (raw == null || raw.isBlank()) {
+            return null;
+        }
+        try {
+            return EvidenceClass.valueOf(raw);
+        } catch (IllegalArgumentException ignored) {
+            return null;
+        }
+    }
+
+    private static IdentityTier parseIdentityTier(String raw) {
+        if (raw == null || raw.isBlank()) {
+            return null;
+        }
+        try {
+            return IdentityTier.valueOf(raw);
+        } catch (IllegalArgumentException ignored) {
+            return null;
+        }
     }
 
     private static boolean isHex64(String s) {
@@ -269,7 +310,30 @@ public final class BanWaveQueue implements AutoCloseable {
     }
 
     private static String escapeJson(String s) {
-        return s == null ? "" : s.replace("\\", "\\\\").replace("\"", "\\\"");
+        if (s == null || s.isEmpty()) {
+            return "";
+        }
+        StringBuilder out = new StringBuilder(s.length() + 8);
+        for (int i = 0; i < s.length(); i++) {
+            char c = s.charAt(i);
+            switch (c) {
+                case '\\' -> out.append("\\\\");
+                case '"' -> out.append("\\\"");
+                case '\b' -> out.append("\\b");
+                case '\f' -> out.append("\\f");
+                case '\n' -> out.append("\\n");
+                case '\r' -> out.append("\\r");
+                case '\t' -> out.append("\\t");
+                default -> {
+                    if (c < 0x20) {
+                        out.append(String.format(Locale.ROOT, "\\u%04x", (int) c));
+                    } else {
+                        out.append(c);
+                    }
+                }
+            }
+        }
+        return out.toString();
     }
 
     private static String readJsonString(String json, String key) {
@@ -371,6 +435,8 @@ public final class BanWaveQueue implements AutoCloseable {
                 + "\",\"caseId\":\"" + escapeJson(decision.verdictCase().id())
                 + "\",\"playerId\":\"" + (subjectId == null ? "" : subjectId)
                 + "\",\"check\":\"" + escapeJson(decision.evidence().check())
+                + "\",\"evidenceClass\":\"" + decision.evidence().evidenceClass().name()
+                + "\",\"identity\":\"" + decision.evidence().admissibility().identity().name()
                 + "\",\"delayMs\":" + delayMillis
                 + ",\"certificateSha256\":\"" + escapeJson(decision.certificate().sha256Digest()) + "\"}\n";
         appendRawJournalLine(line);

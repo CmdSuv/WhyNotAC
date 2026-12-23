@@ -162,7 +162,7 @@ public final class WhyNotAcPlugin extends JavaPlugin implements Listener {
                 session -> recordingSetup == null ? java.util.Optional.empty() : recordingSetup.listener().recordingFile(session)));
         long probeMinCooldown = Math.max(1L, getConfig().getLong("ai.active-probes.min-cooldown-ticks", 200L));
         long probeMaxJitter = Math.max(0L, getConfig().getLong("ai.active-probes.max-jitter-ticks", 400L));
-        aiAdvisor = new AiAdvisor(verdict, new dev.whynotac.ai.ProbeScheduler(probeMinCooldown, probeMaxJitter, 0.001, 0x5A17_C0DEL));
+        aiAdvisor = new AiAdvisor(verdict, new dev.whynotac.ai.ProbeScheduler(probeMinCooldown, probeMaxJitter, 0.001));
         registry.addListener(aiAdvisor);
         // Register aiAdvisor first so CaseStore and AlertStreamExporter read populated AI triage scores on case open
         verdict.addCaseListener(aiAdvisor);

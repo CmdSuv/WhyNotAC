@@ -1,5 +1,6 @@
 package dev.whynotac.ai;
 
+import java.security.SecureRandom;
 import java.util.Map;
 import java.util.SplittableRandom;
 import java.util.UUID;
@@ -50,7 +51,11 @@ public final class ProbeScheduler {
     private final Map<UUID, EValueProcess> martingales = new ConcurrentHashMap<>();
 
     public ProbeScheduler() {
-        this(200L, 400L, 0.001, 0x5A17_C0DEL);
+        this(200L, 400L, 0.001);
+    }
+
+    public ProbeScheduler(long minCooldownTicks, long maxJitterTicks, double alpha) {
+        this(minCooldownTicks, maxJitterTicks, alpha, new SecureRandom().nextLong());
     }
 
     public ProbeScheduler(long minCooldownTicks, long maxJitterTicks, double alpha, long seed) {

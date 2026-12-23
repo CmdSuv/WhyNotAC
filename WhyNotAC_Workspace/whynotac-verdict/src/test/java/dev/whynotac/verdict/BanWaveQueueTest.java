@@ -170,6 +170,32 @@ final class BanWaveQueueTest {
         }
     }
 
+    @Test
+    void recoveryRejectsNonAdvantageProofAndUnauthenticatedJournalEntries(@TempDir Path dir) throws Exception {
+        Path journal = dir.resolve("tampered-ban-wave.jsonl");
+        long now = System.currentTimeMillis();
+        String hex64 = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+        String badEntries = "{\"timestampMs\":" + now + ",\"state\":\"QUEUED\",\"caseId\":\"pm-1\",\"playerId\":\""
+                + UUID.randomUUID() + "\",\"check\":\"movement\",\"evidenceClass\":\"MODIFICATION_PROOF\",\"identity\":\"AUTHENTICATED\",\"delayMs\":100,\"certificateSha256\":\"" + hex64 + "\"}\n"
+                + "{\"timestampMs\":" + now + ",\"state\":\"QUEUED\",\"caseId\":\"unauth-1\",\"playerId\":\""
+                + UUID.randomUUID() + "\",\"check\":\"attack-reach\",\"evidenceClass\":\"ADVANTAGE_PROOF\",\"identity\":\"UNAUTHENTICATED\",\"delayMs\":100,\"certificateSha256\":\"" + hex64 + "\"}\n"
+                + "{\"timestampMs\":" + now + ",\"state\":\"QUEUED\",\"caseId\":\"missing-meta\",\"playerId\":\""
+                + UUID.randomUUID() + "\",\"check\":\"attack-reach\",\"delayMs\":100,\"certificateSha256\":\"" + hex64 + "\"}\n";
+        Files.writeString(journal, badEntries);
+
+        VerdictConfig cfg = VerdictConfig.builder()
+                .armedChecks(Set.of("attack-reach", "movement"))
+                .autoBanEnabled(true)
+                .banWaveDelayMillis(60_000L)
+                .build();
+        try (BanWaveQueue queue = new BanWaveQueue(cfg, new CircuitBreaker(5), new FalseBanBudget(5, TimeUnit.DAYS.toMillis(1)))) {
+            int recovered = queue.recoverFromJournal(journal, now + 10_000L, entry -> {
+                throw new AssertionError("Disallowed journal entry must never execute: " + entry.caseId());
+            });
+            assertEquals(0, recovered, "ActionPolicy must reject P-M, UNAUTHENTICATED, and metadata-less journal entries");
+        }
+    }
+
     private static VerdictDecision makeDecision(PlayerSession session, long openedMillis) {
         Evidence ev = new Evidence("attack-reach", 1, EvidenceClass.ADVANTAGE_PROOF,
                 10L, 20L, 1000L, 2000L, "reach > 3", Map.of(),
