@@ -1,5 +1,9 @@
 # WhyNotAC configuration
 
+analysis:
+  # Worker threads for per-session timeline analysis (0 = auto: max(2, availableProcessors / 2)).
+  threads: 0
+
 recording:
   # Records the timeline of every logged-in player to plugins/WhyNotAC/recordings/.
   # Recordings are pseudonymised: no IP address, no player name, and the UUID is replaced by an
@@ -111,3 +115,5 @@ ai:
     # Spawns invisible behind-FOV phantom decoy targets during combat (DESIGN_STATISTIC / D class only).
     enabled: false
     ttl-ticks: 10
+    min-cooldown-ticks: 200
+    max-jitter-ticks: 400

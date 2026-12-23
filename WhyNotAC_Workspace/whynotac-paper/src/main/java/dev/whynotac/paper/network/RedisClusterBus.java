@@ -7,6 +7,7 @@ import java.io.InputStream;
 import java.io.OutputStream;
 import java.net.InetSocketAddress;
 import java.net.Socket;
+import java.net.SocketTimeoutException;
 import java.net.URI;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
@@ -14,6 +15,11 @@ import java.util.Base64;
 import java.util.List;
 import java.util.Objects;
 import java.util.UUID;
+import java.util.concurrent.ArrayBlockingQueue;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.RejectedExecutionException;
+import java.util.concurrent.ThreadPoolExecutor;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.function.Consumer;
@@ -33,11 +39,17 @@ public final class RedisClusterBus implements AutoCloseable {
     public static final String DEFAULT_CHANNEL = "whynotac:cluster";
     private static final int DEFAULT_PORT = 6379;
     private static final int CONNECT_TIMEOUT_MS = 3_000;
+    private static final int SUB_HEARTBEAT_TIMEOUT_MS = 30_000;
     private static final long MIN_BACKOFF_MS = 1_000L;
     private static final long MAX_BACKOFF_MS = 30_000L;
+    static final int MAX_PUBLISH_QUEUE = 512;
+    static final int MAX_RESP_LINE_BYTES = 8_192;
+    static final int MAX_RESP_BULK_BYTES = 65_536;
+    static final int MAX_RESP_ARRAY_LEN = 64;
 
     private final String host;
     private final int port;
+    private final String username;
     private final String password;
     private final String channel;
     private final String serverId;
@@ -46,9 +58,11 @@ public final class RedisClusterBus implements AutoCloseable {
 
     private final AtomicBoolean closed = new AtomicBoolean();
     private final AtomicLong publishedCount = new AtomicLong();
+    private final AtomicLong droppedPublishCount = new AtomicLong();
     private final AtomicLong receivedCount = new AtomicLong();
     private final AtomicLong reconnectCount = new AtomicLong();
     private final Object publishLock = new Object();
+    private final ExecutorService publishExecutor;
 
     private Socket pubSocket;
     private OutputStream pubOut;
@@ -73,11 +87,22 @@ public final class RedisClusterBus implements AutoCloseable {
         URI uri = parseRedisUri(redisUri);
         this.host = uri.getHost();
         this.port = uri.getPort() > 0 ? uri.getPort() : DEFAULT_PORT;
-        this.password = extractPassword(uri.getUserInfo());
+        String[] userPass = extractCredentials(uri.getUserInfo());
+        this.username = userPass[0];
+        this.password = userPass[1];
         this.channel = (channel == null || channel.isBlank()) ? DEFAULT_CHANNEL : channel.trim();
         this.serverId = (serverId == null || serverId.isBlank()) ? UUID.randomUUID().toString() : serverId.trim();
         this.inboundHandler = Objects.requireNonNull(inboundHandler, "inboundHandler");
         this.logger = logger;
+        this.publishExecutor = new ThreadPoolExecutor(
+                1, 1, 0L, TimeUnit.MILLISECONDS,
+                new ArrayBlockingQueue<>(MAX_PUBLISH_QUEUE),
+                r -> {
+                    Thread t = new Thread(r, "WhyNotAC-RedisPub");
+                    t.setDaemon(true);
+                    return t;
+                },
+                (r, exec) -> droppedPublishCount.incrementAndGet());
         this.subscriberThread = new Thread(this::subscribeLoop, "WhyNotAC-RedisSub");
         this.subscriberThread.setDaemon(true);
         this.subscriberThread.start();
@@ -97,36 +122,71 @@ public final class RedisClusterBus implements AutoCloseable {
         return uri;
     }
 
-    private static String extractPassword(String userInfo) {
+    private static String[] extractCredentials(String userInfo) {
         if (userInfo == null || userInfo.isEmpty()) {
-            return null;
+            return new String[]{null, null};
         }
         int colon = userInfo.indexOf(':');
-        return colon >= 0 ? userInfo.substring(colon + 1) : userInfo;
+        if (colon < 0) {
+            return new String[]{null, userInfo};
+        }
+        String user = userInfo.substring(0, colon);
+        String pass = userInfo.substring(colon + 1);
+        return new String[]{user.isEmpty() ? null : user, pass.isEmpty() ? null : pass};
     }
 
-    /** Publishes one signed {@code NetworkEnvelope} binary frame to all peers on the Redis Pub/Sub channel. */
+    /**
+     * Enqueues one signed {@code NetworkEnvelope} binary frame for asynchronous publication on the Redis
+     * Pub/Sub channel so callers (server main thread / analysis workers) never block on network I/O.
+     */
     public boolean publish(byte[] frame) {
         if (closed.get() || frame == null || frame.length == 0) {
             return false;
         }
         String payload = serverId + ":" + Base64.getEncoder().encodeToString(frame);
+        try {
+            publishExecutor.execute(() -> publishNow(payload));
+            return true;
+        } catch (RejectedExecutionException rejected) {
+            droppedPublishCount.incrementAndGet();
+            return false;
+        }
+    }
+
+    private void publishNow(String payload) {
+        if (closed.get()) {
+            return;
+        }
         synchronized (publishLock) {
-            for (int attempt = 0; attempt < 2; attempt++) {
+            for (int attempt = 0; attempt < 2 && !closed.get(); attempt++) {
                 try {
                     ensurePublisherConnected();
                     writeCommand(pubOut, "PUBLISH", channel, payload);
                     readRespValue(pubIn);
                     publishedCount.incrementAndGet();
-                    return true;
+                    return;
                 } catch (IOException e) {
                     closePublisherQuietly();
-                    if (attempt == 1 && logger != null) {
+                    if (attempt == 1 && !closed.get() && logger != null) {
                         logger.log(Level.WARNING, "WhyNotAC Redis publish failed (" + host + ":" + port + "): " + e.getMessage());
                     }
                 }
             }
-            return false;
+        }
+    }
+
+    private void sendAuth(OutputStream out, InputStream in, String role) throws IOException {
+        if (password == null || password.isEmpty()) {
+            return;
+        }
+        if (username != null && !username.isEmpty()) {
+            writeCommand(out, "AUTH", username, password);
+        } else {
+            writeCommand(out, "AUTH", password);
+        }
+        Object authResp = readRespValue(in);
+        if (authResp instanceof RespError err) {
+            throw new IOException("Redis " + role + " AUTH failed: " + err.message());
         }
     }
 
@@ -137,16 +197,15 @@ public final class RedisClusterBus implements AutoCloseable {
         Socket s = new Socket();
         s.connect(new InetSocketAddress(host, port), CONNECT_TIMEOUT_MS);
         s.setSoTimeout(5_000);
+        s.setKeepAlive(true);
         s.setTcpNoDelay(true);
         OutputStream out = s.getOutputStream();
         BufferedInputStream in = new BufferedInputStream(s.getInputStream());
-        if (password != null && !password.isEmpty()) {
-            writeCommand(out, "AUTH", password);
-            Object authResp = readRespValue(in);
-            if (authResp instanceof RespError err) {
-                s.close();
-                throw new IOException("Redis AUTH failed: " + err.message());
-            }
+        try {
+            sendAuth(out, in, "publisher");
+        } catch (IOException e) {
+            s.close();
+            throw e;
         }
         pubSocket = s;
         pubOut = out;
@@ -171,24 +230,32 @@ public final class RedisClusterBus implements AutoCloseable {
             try (Socket s = new Socket()) {
                 this.subSocket = s;
                 s.connect(new InetSocketAddress(host, port), CONNECT_TIMEOUT_MS);
+                s.setKeepAlive(true);
+                s.setSoTimeout(SUB_HEARTBEAT_TIMEOUT_MS);
                 s.setTcpNoDelay(true);
                 OutputStream out = s.getOutputStream();
                 BufferedInputStream in = new BufferedInputStream(s.getInputStream());
-                if (password != null && !password.isEmpty()) {
-                    writeCommand(out, "AUTH", password);
-                    Object authResp = readRespValue(in);
-                    if (authResp instanceof RespError err) {
-                        throw new IOException("Redis subscriber AUTH failed: " + err.message());
-                    }
-                }
+                sendAuth(out, in, "subscriber");
                 writeCommand(out, "SUBSCRIBE", channel);
                 if (!firstConnect) {
                     reconnectCount.incrementAndGet();
                 }
                 firstConnect = false;
                 backoffMs = MIN_BACKOFF_MS;
+                boolean awaitingPong = false;
                 while (!closed.get()) {
-                    Object msg = readRespValue(in);
+                    Object msg;
+                    try {
+                        msg = readRespValue(in);
+                        awaitingPong = false;
+                    } catch (SocketTimeoutException idle) {
+                        if (awaitingPong) {
+                            throw new IOException("Redis subscriber heartbeat timed out");
+                        }
+                        writeCommand(out, "PING");
+                        awaitingPong = true;
+                        continue;
+                    }
                     if (msg instanceof List<?> list && list.size() >= 3 && "message".equals(list.get(0))
                             && channel.equals(list.get(1)) && list.get(2) instanceof String text) {
                         handleMessage(text);
@@ -245,6 +312,10 @@ public final class RedisClusterBus implements AutoCloseable {
         return publishedCount.get();
     }
 
+    public long droppedPublishCount() {
+        return droppedPublishCount.get();
+    }
+
     public long receivedCount() {
         return receivedCount.get();
     }
@@ -258,6 +329,7 @@ public final class RedisClusterBus implements AutoCloseable {
         if (!closed.compareAndSet(false, true)) {
             return;
         }
+        publishExecutor.shutdownNow();
         Socket sub = this.subSocket;
         if (sub != null) {
             try {
@@ -299,7 +371,7 @@ public final class RedisClusterBus implements AutoCloseable {
             case '-' -> new RespError(readLine(in));
             case ':' -> Long.parseLong(readLine(in));
             case '$' -> {
-                int len = Integer.parseInt(readLine(in));
+                int len = parseBoundedInt(readLine(in), MAX_RESP_BULK_BYTES, "bulk string length");
                 if (len < 0) {
                     yield null;
                 }
@@ -315,7 +387,7 @@ public final class RedisClusterBus implements AutoCloseable {
                 yield new String(buf, StandardCharsets.UTF_8);
             }
             case '*' -> {
-                int count = Integer.parseInt(readLine(in));
+                int count = parseBoundedInt(readLine(in), MAX_RESP_ARRAY_LEN, "array length");
                 if (count < 0) {
                     yield null;
                 }
@@ -329,6 +401,18 @@ public final class RedisClusterBus implements AutoCloseable {
         };
     }
 
+    private static int parseBoundedInt(String raw, int max, String label) throws IOException {
+        try {
+            int val = Integer.parseInt(raw);
+            if (val > max) {
+                throw new IOException("RESP2 " + label + " exceeds bound: " + val + " > " + max);
+            }
+            return val;
+        } catch (NumberFormatException e) {
+            throw new IOException("Invalid RESP2 " + label + ": " + raw, e);
+        }
+    }
+
     private static String readLine(InputStream in) throws IOException {
         ByteArrayOutputStream baos = new ByteArrayOutputStream(64);
         int prev = -1;
@@ -340,6 +424,9 @@ public final class RedisClusterBus implements AutoCloseable {
             if (prev == '\r' && b == '\n') {
                 byte[] bytes = baos.toByteArray();
                 return new String(bytes, 0, bytes.length - 1, StandardCharsets.UTF_8);
+            }
+            if (baos.size() >= MAX_RESP_LINE_BYTES) {
+                throw new IOException("RESP2 line exceeds bound: " + MAX_RESP_LINE_BYTES);
             }
             baos.write(b);
             prev = b;

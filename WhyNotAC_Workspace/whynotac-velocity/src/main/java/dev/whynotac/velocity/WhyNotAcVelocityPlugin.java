@@ -47,6 +47,7 @@ public final class WhyNotAcVelocityPlugin {
 
     public static final MinecraftChannelIdentifier CHANNEL = MinecraftChannelIdentifier.create("whynotac", "bridge");
     private static final long MAX_SKEW_MILLIS = 60_000L;
+    static final long MAX_OFFLINE_QUEUE_AGE_MILLIS = 86_400_000L; // 24 hours
     private static final int SERVER_NATIVE_PROTOCOL = 774;
     static final int MAX_QUEUED_FRAMES_PER_SERVER = 256;
 
@@ -104,9 +105,12 @@ public final class WhyNotAcVelocityPlugin {
             serverConn.sendPluginMessage(CHANNEL, frame);
             sentEdges.incrementAndGet();
             String serverName = serverConn.getServerInfo().getName();
+            long flushNow = System.currentTimeMillis();
             for (byte[] queued : drainOfflineQueue(pendingFramesByServer, serverName)) {
-                serverConn.sendPluginMessage(CHANNEL, queued);
-                flushedOfflineFrames.incrementAndGet();
+                refreshQueuedFrame(queued, key, flushNow).ifPresent(fresh -> {
+                    serverConn.sendPluginMessage(CHANNEL, fresh);
+                    flushedOfflineFrames.incrementAndGet();
+                });
             }
         });
     }
@@ -127,26 +131,21 @@ public final class WhyNotAcVelocityPlugin {
             rejectedFrames.incrementAndGet();
             return;
         }
-        Optional<byte[]> validated = validateRelayFrame(event.getData(), key, System.currentTimeMillis());
-        if (validated.isEmpty()) {
+        Optional<NetworkEnvelope.Payload> decodedOpt = decodeValidRelayFrame(event.getData(), key, System.currentTimeMillis());
+        if (decodedOpt.isEmpty()) {
             rejectedFrames.incrementAndGet();
             return;
         }
-        byte[] verifiedData = validated.get();
-        try {
-            NetworkEnvelope.Payload decoded = NetworkEnvelope.decodeAndVerify(verifiedData, key, System.currentTimeMillis(), MAX_SKEW_MILLIS);
-            if (decoded instanceof NetworkEnvelope.ProfileSummarySync
-                    || decoded instanceof NetworkEnvelope.CovarianceSummarySync) {
-                relayedProfiles.incrementAndGet();
-            } else if (decoded instanceof NetworkEnvelope.EnforcementNotice) {
-                relayedEnforcements.incrementAndGet();
-            } else {
-                return;
-            }
-        } catch (IOException e) {
-            rejectedFrames.incrementAndGet();
+        NetworkEnvelope.Payload decoded = decodedOpt.get();
+        if (decoded instanceof NetworkEnvelope.ProfileSummarySync
+                || decoded instanceof NetworkEnvelope.CovarianceSummarySync) {
+            relayedProfiles.incrementAndGet();
+        } else if (decoded instanceof NetworkEnvelope.EnforcementNotice) {
+            relayedEnforcements.incrementAndGet();
+        } else {
             return;
         }
+        byte[] verifiedData = event.getData();
         String originName = event.getSource() instanceof ServerConnection sc
                 ? sc.getServerInfo().getName()
                 : null;
@@ -231,14 +230,42 @@ public final class WhyNotAcVelocityPlugin {
 
     /** Verifies HMAC signature, clock skew, and non-client relay policy before forwarding across servers. */
     public static Optional<byte[]> validateRelayFrame(byte[] frame, byte[] hmacKey, long nowMillis) {
+        return decodeValidRelayFrame(frame, hmacKey, nowMillis).isPresent() ? Optional.of(frame) : Optional.empty();
+    }
+
+    static Optional<NetworkEnvelope.Payload> decodeValidRelayFrame(byte[] frame, byte[] hmacKey, long nowMillis) {
         try {
             NetworkEnvelope.Payload payload = NetworkEnvelope.decodeAndVerify(frame, hmacKey, nowMillis, MAX_SKEW_MILLIS);
             if (payload instanceof NetworkEnvelope.ProfileSummarySync
                     || payload instanceof NetworkEnvelope.CovarianceSummarySync
                     || payload instanceof NetworkEnvelope.EnforcementNotice) {
-                return Optional.of(frame);
+                return Optional.of(payload);
             }
             return Optional.empty();
+        } catch (IOException | RuntimeException e) {
+            return Optional.empty();
+        }
+    }
+
+    /**
+     * Re-stamps and re-signs a previously verified offline-queued relay frame with the flush timestamp
+     * so frames queued for an empty backend longer than {@link #MAX_SKEW_MILLIS} still pass backend skew
+     * verification while expiring frames older than {@link #MAX_OFFLINE_QUEUE_AGE_MILLIS}.
+     */
+    public static Optional<byte[]> refreshQueuedFrame(byte[] frame, byte[] hmacKey, long nowMillis) {
+        try {
+            NetworkEnvelope.Payload payload = NetworkEnvelope.decodeAndVerify(frame, hmacKey, nowMillis, MAX_OFFLINE_QUEUE_AGE_MILLIS);
+            NetworkEnvelope.Payload refreshed = switch (payload) {
+                case NetworkEnvelope.ProfileSummarySync s -> new NetworkEnvelope.ProfileSummarySync(
+                        nowMillis, s.playerId(), s.identity(), s.featureName(),
+                        s.sampleCount(), s.mean(), s.sampleVariance(), s.falseBanIncidents());
+                case NetworkEnvelope.CovarianceSummarySync c -> new NetworkEnvelope.CovarianceSummarySync(
+                        nowMillis, c.playerId(), c.identity(), c.dim(), c.sampleCount(), c.mean(), c.flatCoMoments());
+                case NetworkEnvelope.EnforcementNotice e -> new NetworkEnvelope.EnforcementNotice(
+                        nowMillis, e.playerId(), e.kind(), e.caseId(), e.certificateDigest(), e.durationMillis(), e.reason());
+                case NetworkEnvelope.ProxyClientEdge ignored -> null;
+            };
+            return refreshed == null ? Optional.empty() : Optional.of(NetworkEnvelope.encode(refreshed, hmacKey));
         } catch (IOException | RuntimeException e) {
             return Optional.empty();
         }

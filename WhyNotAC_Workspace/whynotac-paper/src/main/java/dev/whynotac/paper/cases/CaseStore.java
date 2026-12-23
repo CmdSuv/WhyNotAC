@@ -482,8 +482,23 @@ public final class CaseStore implements VerdictEngine.CaseListener, AutoCloseabl
         return out;
     }
 
-    /** Opens the database on first use (writer thread). A failure leaves dossier files as the only record. */
+    /** Opens the database on first use (writer thread). Reconnects external JDBC pools on idle drop; a failure leaves dossier files as the only record. */
     private Connection connection() {
+        if (connection != null && !sqlite) {
+            try {
+                if (connection.isClosed() || !connection.isValid(2)) {
+                    try {
+                        connection.close();
+                    } catch (SQLException ignored) { }
+                    connection = null;
+                }
+            } catch (SQLException e) {
+                try {
+                    connection.close();
+                } catch (SQLException ignored) { }
+                connection = null;
+            }
+        }
         if (connection != null || databaseFailed) {
             return connection;
         }

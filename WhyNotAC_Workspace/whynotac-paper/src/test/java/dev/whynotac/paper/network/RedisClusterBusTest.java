@@ -94,6 +94,35 @@ final class RedisClusterBusTest {
         }
     }
 
+    @Test
+    void rejectsOversizedResp2FramesAndDoesNotBlockCallerWhenBrokerUnreachable() throws Exception {
+        // 1. Oversized bulk string / array / line must throw IOException rather than OOM
+        byte[] hugeBulk = "$999999999\r\n".getBytes(StandardCharsets.US_ASCII);
+        org.junit.jupiter.api.Assertions.assertThrows(IOException.class,
+                () -> RedisClusterBus.readRespValue(new java.io.ByteArrayInputStream(hugeBulk)));
+
+        byte[] hugeArray = "*999999999\r\n".getBytes(StandardCharsets.US_ASCII);
+        org.junit.jupiter.api.Assertions.assertThrows(IOException.class,
+                () -> RedisClusterBus.readRespValue(new java.io.ByteArrayInputStream(hugeArray)));
+
+        byte[] hugeLine = ("+" + "a".repeat(RedisClusterBus.MAX_RESP_LINE_BYTES + 16) + "\r\n").getBytes(StandardCharsets.US_ASCII);
+        org.junit.jupiter.api.Assertions.assertThrows(IOException.class,
+                () -> RedisClusterBus.readRespValue(new java.io.ByteArrayInputStream(hugeLine)));
+
+        // 2. Async publish returns immediately even when Redis port refuses connections (never blocks main/analysis threads)
+        int unusedPort;
+        try (ServerSocket tmp = new ServerSocket(0, 1, InetAddress.getLoopbackAddress())) {
+            unusedPort = tmp.getLocalPort();
+        }
+        try (RedisClusterBus bus = new RedisClusterBus("redis://127.0.0.1:" + unusedPort, "node-async",
+                frame -> { }, Logger.getLogger("bus-async"))) {
+            long start = System.nanoTime();
+            assertTrue(bus.publish(new byte[]{1, 2, 3, 4}));
+            long elapsedMs = TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - start);
+            assertTrue(elapsedMs < 500L, "publish() must enqueue asynchronously without blocking caller (" + elapsedMs + " ms)");
+        }
+    }
+
     /** Minimal embedded RESP2 TCP Pub/Sub broker supporting AUTH, SUBSCRIBE, and PUBLISH. */
     private static final class MockResp2Broker implements AutoCloseable {
         private final ServerSocket server;

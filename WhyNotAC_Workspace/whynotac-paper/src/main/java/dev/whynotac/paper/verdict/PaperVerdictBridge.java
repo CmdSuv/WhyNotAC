@@ -65,6 +65,7 @@ public final class PaperVerdictBridge implements VerdictEngine.EnforcementListen
     private final Map<UUID, Deque<Location>> safeTrails = new ConcurrentHashMap<>();
     private final Map<UUID, Long> hideInfoUntilNanos = new ConcurrentHashMap<>();
     private final Map<UUID, Set<UUID>> hiddenTargetsByObserver = new ConcurrentHashMap<>();
+    private int occlusionStartCursor;
 
     public PaperVerdictBridge(Plugin plugin, VerdictConfig config) {
         this.plugin = plugin;
@@ -210,7 +211,15 @@ public final class PaperVerdictBridge implements VerdictEngine.EnforcementListen
         int budget = raytraceBudget;
         Set<UUID> hidden = hiddenTargetsByObserver.computeIfAbsent(observer.getUniqueId(), k -> ConcurrentHashMap.newKeySet());
         Location eye = observer.getEyeLocation();
-        for (Player target : Bukkit.getOnlinePlayers()) {
+        java.util.List<Player> online = new java.util.ArrayList<>(Bukkit.getOnlinePlayers());
+        int n = online.size();
+        if (n == 0) {
+            return budget;
+        }
+        int start = Math.floorMod(occlusionStartCursor, n);
+        occlusionStartCursor = (start + MAX_RAYTRACES_PER_TICK) % n;
+        for (int i = 0; i < n; i++) {
+            Player target = online.get((start + i) % n);
             if (target.getUniqueId().equals(observer.getUniqueId())) {
                 continue;
             }
@@ -300,8 +309,8 @@ public final class PaperVerdictBridge implements VerdictEngine.EnforcementListen
 
     /**
      * Extracts the bit-exact simulation-predicted coordinates from {@code MovementCheck} evidence details
-     * ({@code predicted="x,y,z ..."}) or {@code VelocityCheck} ({@code baseY} with current X/Z) when valid and
-     * within {@link #MAX_SIMULATION_SETBACK_DISTANCE_SQ} of {@code currentLocation}.
+     * ({@code predicted="x,y,z ..."}) when valid and within {@link #MAX_SIMULATION_SETBACK_DISTANCE_SQ} of
+     * {@code currentLocation}.
      */
     static Location simulationPredictedLocation(Location currentLocation, Map<String, String> details) {
         if (currentLocation == null || details == null || details.isEmpty()) {
@@ -432,13 +441,18 @@ public final class PaperVerdictBridge implements VerdictEngine.EnforcementListen
         if (!mitigationsEnabled) {
             return;
         }
+        Location from = event.getFrom();
+        Location to = event.getTo();
+        if (to != null && from.getX() == to.getX() && from.getY() == to.getY() && from.getZ() == to.getZ()) {
+            return; // rotation-only move must not overwrite the positional setback trail
+        }
         UUID uuid = event.getPlayer().getUniqueId();
         Long cooldown = setbackCooldownUntilNanos.get(uuid);
         if (cooldown != null && System.nanoTime() < cooldown) {
             return;
         }
         Deque<Location> trail = safeTrails.computeIfAbsent(uuid, k -> new ArrayDeque<>(SAFE_TRAIL_SIZE));
-        recordSafeStep(trail, event.getFrom());
+        recordSafeStep(trail, from);
     }
 
     static void recordSafeStep(Deque<Location> trail, Location from) {

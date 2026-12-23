@@ -67,5 +67,20 @@ final class WhyNotAcVelocityPluginTest {
                 new double[]{1.0, 2.0, 3.0, 4.0},
                 new double[16]), key1);
         assertTrue(WhyNotAcVelocityPlugin.validateRelayFrame(covFrame, key1, now).isPresent());
+
+        // Offline-queued frames flushed after >60s must be re-stamped so backend skew verification accepts them
+        byte[] gdprFrame = NetworkEnvelope.encode(new NetworkEnvelope.EnforcementNotice(
+                now, id, "GDPR_FORGET", "", "", 0L, "gdpr erasure"), key1);
+        long tenMinutesLater = now + 600_000L;
+        Optional<byte[]> refreshed = WhyNotAcVelocityPlugin.refreshQueuedFrame(gdprFrame, key1, tenMinutesLater);
+        assertTrue(refreshed.isPresent(), "Queued frame within 24h must refresh on flush");
+        NetworkEnvelope.EnforcementNotice verifiedAfterDelay = assertInstanceOf(NetworkEnvelope.EnforcementNotice.class,
+                NetworkEnvelope.decodeAndVerify(refreshed.get(), key1, tenMinutesLater, 60_000L));
+        assertEquals("GDPR_FORGET", verifiedAfterDelay.kind());
+        assertEquals(id, verifiedAfterDelay.playerId());
+
+        // Frames older than 24h expire cleanly on flush
+        long twoDaysLater = now + 2L * WhyNotAcVelocityPlugin.MAX_OFFLINE_QUEUE_AGE_MILLIS;
+        assertTrue(WhyNotAcVelocityPlugin.refreshQueuedFrame(gdprFrame, key1, twoDaysLater).isEmpty());
     }
 }
