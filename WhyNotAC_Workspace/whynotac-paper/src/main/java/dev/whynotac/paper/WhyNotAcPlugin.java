@@ -199,6 +199,10 @@ public final class WhyNotAcPlugin extends JavaPlugin implements Listener {
             }
             verdict.addCaseListener(storage);
             verdict.addEnforcementListener(storage);
+            Bukkit.getScheduler().runTaskTimerAsynchronously(this,
+                    () -> storage.rotateLedgerIfNeededAsync(
+                            dev.whynotac.storage.AuditLedger.DEFAULT_MAX_SEGMENT_ENTRIES, System.currentTimeMillis()),
+                    20L * 3600, 20L * 3600);
         } catch (IOException e) {
             getLogger().log(Level.SEVERE, "WhyNotAC immutable storage audit ledger failed to initialize; suppressing active enforcement to SHADOW", e);
             verdict.circuitBreaker().setKillSwitch(true, "storage ledger error: " + e.getMessage());
@@ -523,6 +527,7 @@ public final class WhyNotAcPlugin extends JavaPlugin implements Listener {
                         getPluginMeta().getVersion(), getLogger()).orElse(null);
                 if (recordingSetup != null) {
                     recordings = recordingSetup.store();
+                    Bukkit.getScheduler().runTaskTimerAsynchronously(this, recordings::scheduleRetention, 20L * 3600, 20L * 3600);
                 }
             } catch (IOException ex) {
                 getLogger().log(Level.WARNING, "WhyNotAC failed to enable session recording on reload", ex);

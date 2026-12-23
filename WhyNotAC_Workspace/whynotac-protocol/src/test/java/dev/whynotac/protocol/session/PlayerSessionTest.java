@@ -225,6 +225,16 @@ class PlayerSessionTest {
     }
 
     @Test
+    void addListenerFirstRunsAheadOfExistingListeners() {
+        SessionRegistry registry = new SessionRegistry(Runnable::run, 64, (s, e, t) -> { throw new AssertionError(t); });
+        List<String> order = new ArrayList<>();
+        registry.addListener((s, e) -> order.add("check"));
+        registry.addListenerFirst((s, e) -> order.add("recorder"));
+        registry.open("x").onInbound(MOVE, 1);
+        assertEquals(List.of("recorder", "check"), order);
+    }
+
+    @Test
     void replaySessionsReproduceRecordedEventsVerbatim() {
         SessionRegistry live = new SessionRegistry(Runnable::run, 64, (s, e, t) -> { throw new AssertionError(t); });
         List<TimelineEvent> recorded = record(live);

@@ -100,4 +100,18 @@ class AuditLedgerTest {
             assertEquals(4L, e4.sequence());
         }
     }
+
+    @Test
+    void storageManagerRotatesLedgerAsynchronouslyWhenThresholdReached() throws Exception {
+        Path storageDir = tempDir.resolve("storage-mgr");
+        try (StorageManager mgr = new StorageManager(storageDir, "0.1.0-p774", java.util.logging.Logger.getLogger("test"))) {
+            mgr.recordConfigReloadAsync("op", "r1", 1000L);
+            mgr.recordConfigReloadAsync("op", "r2", 2000L);
+            mgr.rotateLedgerIfNeededAsync(2L, 3000L);
+        }
+        try (var files = Files.list(storageDir)) {
+            long archived = files.filter(p -> p.getFileName().toString().startsWith("audit-ledger-3000-")).count();
+            assertEquals(1L, archived, "StorageManager async rotation must archive segment once threshold is reached");
+        }
+    }
 }

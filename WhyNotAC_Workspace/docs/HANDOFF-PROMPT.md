@@ -245,6 +245,24 @@ ilerletmek. Her adımı doğrula, commit'le, push'la, CI'ın yeşil kaldığın�
   enterpolasyonun bittiği kanıtlanamıyor (paket anındaki kontrol bilinmiyor), bilerek izlenmiyor. Ölüm tiklerinin kendisi
   NO_CLAIM (istemci konum iddia etmiyor). Mutasyonlar (Rot şartı, enterpolasyon şartı, ghast istisnası, kontrol dönüşü,
   dal, dinlenme istisnası) yakalandı. Kanıtlar ve dürüst kayıtlar aynı (AllChecks SAME).
+- **Karar, ağ ve depolama sertleştirmesi (2026-12-23):**
+  - `VerdictEngine`: `SHADOW` modundaki kontrollerin kanıtları artık oturumun ceza korelasyon puanına (`groupScores`),
+    bağımsız `P-A` gruplarına (`advantageProofGroups`) ve kanıt parmak izlerine girmiyor (`docs/POLICY.md` izolasyonu);
+    sönümlenen (`< 0.1`) eski `P-A` grupları `decay` ile temizleniyor; çoklu-grup `TEMP_BAN` yolu `banDispatchedOrPending`
+    kilidini alarak bekleyen dalgada mükerrer ban üretimini önlüyor; `updateConfig` artık `CircuitBreaker` ve `FalseBanBudget`
+    limitlerini sıcak yenilemede güncelliyor (`4ed72a7`, `VerdictPolicyTest` 4 yeni regresyon testiyle doğrulandı).
+  - `BanWaveQueue` & `ProbeScheduler`: yeniden başlatma kurtarımında `evidenceClass` ve `identity` alanları diske yazılıp
+    `ActionPolicy.enabled(..., TEMP_BAN, ...)` yeniden doğrulanıyor; `scheduleTracked` görev tamamlama yarışını kapatıyor;
+    JSONL kontrol karakteri kaçışı tamamlandı; üretim RNG tohumları sabit sabitler yerine `SecureRandom` kullanıyor (`fe5aecf`).
+  - `RedisClusterBus`, `WhyNotAcVelocityPlugin`, `PaperVerdictBridge`, `CaseStore`: `RedisClusterBus.publish` sınırlı (`512`)
+    asenkron kuyruğa taşındı, abone soketi `SO_KEEPALIVE` + 30 sn `PING` kalp atışı ve RESP2 boyut sınırları (`8 KB` satır /
+    `64 KB` bulk / `64` dizi) + Redis 6 ACL kullanıcı/parola desteği kazandı; Velocity çevrimdışı kuyruğu boşaltılırken 24 saat
+    içindeki çerçeveler güncel zaman damgasıyla yeniden imzalanıyor ve çift HMAC doğrulaması kaldırıldı; `PaperVerdictBridge`
+    salt kafa dönüşlerini `safeTrails`'a yazmıyor ve anti-ESP ışın tarama imlecini döndürüyor; `CaseStore` haricî JDBC
+    bağlantısı koptuğunda yeniden bağlanıyor (`a7198b5`).
+  - `StorageManager` & `SessionRegistry`: depolama yazıcısı sınırlı (`10.000`) kuyruğa alındı, saatlik otomatik `AuditLedger`
+    döndürmesi bağlandı; `RecordingSetup` artık `SessionRegistry.addListenerFirst` ile kayıt dinleyicisini `/whynotac reload`
+    sonrasında da kontrollerin önüne yerleştiriyor.
 - **Dağıtım:** derlenmiş eklenti depoda `dist/WhyNotAC.jar`; her kod değişikliğinde yeniden derle
   (`./gradlew :whynotac-paper:jar`), kopyala, commit'le ve sahibe gönder.
 

@@ -11,9 +11,12 @@ import java.nio.file.Path;
 import java.util.List;
 import java.util.Objects;
 import java.util.UUID;
+import java.util.concurrent.ArrayBlockingQueue;
 import java.util.concurrent.ExecutorService;
-import java.util.concurrent.Executors;
+import java.util.concurrent.RejectedExecutionException;
+import java.util.concurrent.ThreadPoolExecutor;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicLong;
 import java.util.logging.Level;
 import java.util.logging.Logger;
 
@@ -23,15 +26,14 @@ import java.util.logging.Logger;
  */
 public final class StorageManager implements VerdictEngine.CaseListener, VerdictEngine.EnforcementListener, AutoCloseable {
 
+    static final int MAX_QUEUED_WRITES = 10_000;
+
     private final AuditLedger ledger;
     private final SubjectProfileStore profiles;
     private final ReviewWorkflow reviews;
     private final Logger logger;
-    private final ExecutorService writer = Executors.newSingleThreadExecutor(r -> {
-        Thread t = new Thread(r, "WhyNotAC-StorageWriter");
-        t.setDaemon(true);
-        return t;
-    });
+    private final AtomicLong droppedWrites = new AtomicLong();
+    private final ExecutorService writer;
 
     public StorageManager(Path dataDirectory, String buildTag, Logger logger) throws IOException {
         this.ledger = new AuditLedger(
@@ -41,6 +43,20 @@ public final class StorageManager implements VerdictEngine.CaseListener, Verdict
         this.profiles = new SubjectProfileStore(dataDirectory.resolve("profiles"));
         this.reviews = new ReviewWorkflow(dataDirectory.resolve("reviews.jsonl"));
         this.logger = Objects.requireNonNull(logger, "logger");
+        this.writer = new ThreadPoolExecutor(
+                1, 1, 0L, TimeUnit.MILLISECONDS,
+                new ArrayBlockingQueue<>(MAX_QUEUED_WRITES),
+                r -> {
+                    Thread t = new Thread(r, "WhyNotAC-StorageWriter");
+                    t.setDaemon(true);
+                    return t;
+                },
+                (r, exec) -> {
+                    long n = droppedWrites.incrementAndGet();
+                    if (n <= 10 || Long.bitCount(n) == 1) {
+                        this.logger.warning("WhyNotAC storage writer queue full; dropped task #" + n);
+                    }
+                });
     }
 
     public AuditLedger ledger() {
@@ -53,6 +69,24 @@ public final class StorageManager implements VerdictEngine.CaseListener, Verdict
 
     public ReviewWorkflow reviews() {
         return reviews;
+    }
+
+    public long droppedWrites() {
+        return droppedWrites.get();
+    }
+
+    /** Schedules an asynchronous audit-ledger rotation check on the single storage writer thread. */
+    public void rotateLedgerIfNeededAsync(long maxEntries, long epochMillis) {
+        try {
+            writer.execute(() -> {
+                try {
+                    ledger.rotateIfExceeds(maxEntries, epochMillis).ifPresent(archived ->
+                            logger.info("WhyNotAC rotated audit ledger -> " + archived.getFileName()));
+                } catch (IOException e) {
+                    logger.log(Level.WARNING, "WhyNotAC failed to rotate audit ledger", e);
+                }
+            });
+        } catch (RejectedExecutionException ignored) { }
     }
 
     /** Seeds {@code falseBanBudget} with recent persisted overturn/mismatch incidents across server restarts. */

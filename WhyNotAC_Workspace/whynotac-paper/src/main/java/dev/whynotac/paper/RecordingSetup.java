@@ -41,7 +41,7 @@ final class RecordingSetup {
         Pseudonymizer pseudonymizer = new Pseudonymizer(loadOrCreateSecret(dataFolder.resolve(SECRET_FILE)));
         RecordingListener listener = new RecordingListener(store, pseudonymizer, SharedConstants.getProtocolVersion(),
                 SharedConstants.getCurrentVersion().name(), pluginVersion);
-        registry.addListener(listener);
+        registry.addListenerFirst(listener);
         store.scheduleRetention();
         logger.info("WhyNotAC session recording enabled (pseudonymised) -> " + store.directory());
         return Optional.of(new Recording(store, listener));

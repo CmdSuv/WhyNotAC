@@ -77,6 +77,14 @@ public final class SessionRegistry {
         }
     }
 
+    /** Inserts {@code listener} at index 0 so it sees every event ahead of existing listeners (e.g. recorder on reload). */
+    public synchronized void addListenerFirst(TimelineListener listener) {
+        listeners.add(0, listener);
+        if (listener.readsEntityMotion()) {
+            motionListeners.add(0, listener);
+        }
+    }
+
     public synchronized void removeListener(TimelineListener listener) {
         listeners.remove(listener);
         motionListeners.remove(listener);
